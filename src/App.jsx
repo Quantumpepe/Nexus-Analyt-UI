@@ -22264,8 +22264,19 @@ const handlePanelActivate = useCallback((name) => (e) => {
   setActivePanel(name);
 }, []);
 
+  // Click on actual dashboard background/gaps to restore the four-panel overview.
+  // Panel content, buttons, dialogs and other controls retain their own behavior.
+  const handleDashboardBackgroundClick = useCallback((e) => {
+    if (window.innerWidth <= 980 || e.defaultPrevented) return;
+    const el = e.target;
+    if (!el?.matches || !e.currentTarget.contains(el)) return;
+    if (el === e.currentTarget || el.matches("main.main.mobileStack, .dashboardGrid, header.topbar")) {
+      setActivePanel(null);
+    }
+  }, []);
+
   return (
-    <div className="app nexusApp">
+    <div className="app nexusApp" onClick={handleDashboardBackgroundClick}>
       {capitalShortagePopup && (
         <div role="presentation" onClick={() => setCapitalShortagePopup(null)}
           style={{position:'fixed',inset:0,zIndex:12000,background:'rgba(0,0,0,.78)',display:'grid',placeItems:'center',padding:16}}>

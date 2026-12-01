@@ -5233,7 +5233,22 @@ useEffect(() => {
 const [errorMsg, setErrorMsg] = useState("");
 
   const isDesktopWide = typeof window !== "undefined" ? window.innerWidth >= 981 : true;
-  const [activePanel, setActivePanel] = useState(null);
+  // Keep the selected dashboard panel across refreshes in this browser tab.
+  const [activePanel, setActivePanel] = useState(() => {
+    try {
+      const saved = window.sessionStorage.getItem("na_active_dashboard_panel_v1");
+      return ["compare", "vault", "watchlist", "ai"].includes(saved) ? saved : null;
+    } catch { return null; }
+  });
+  useEffect(() => {
+    try {
+      if (["compare", "vault", "watchlist", "ai"].includes(activePanel)) {
+        window.sessionStorage.setItem("na_active_dashboard_panel_v1", activePanel);
+      } else {
+        window.sessionStorage.removeItem("na_active_dashboard_panel_v1");
+      }
+    } catch {}
+  }, [activePanel]);
   const [nexusAiSupportOpen, setNexusAiSupportOpen] = useState(false);
   const [nexusAiSupportMinimized, setNexusAiSupportMinimized] = useState(false);
   const [nexusAiSupportTopic, setNexusAiSupportTopic] = useState("overview");

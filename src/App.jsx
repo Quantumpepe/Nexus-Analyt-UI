@@ -5268,15 +5268,21 @@ useEffect(() => {
 const [errorMsg, setErrorMsg] = useState("");
 
   const isDesktopWide = typeof window !== "undefined" ? window.innerWidth >= 981 : true;
-  // Keep the selected dashboard panel across refreshes in this browser tab.
+  // Keep focus on reload or remount within this document, not on a fresh visit.
   const [activePanel, setActivePanel] = useState(() => {
     try {
+      const navigation = window.performance.getEntriesByType?.("navigation")?.[0];
+      const reload = navigation ? navigation.type === "reload" : window.performance.navigation?.type === 1;
+      const documentId = String(window.performance.timeOrigin || "");
+      const sameDocument = !!documentId && window.sessionStorage.getItem("na_dashboard_document_v1") === documentId;
+      if (!reload && !sameDocument) return null;
       const saved = window.sessionStorage.getItem("na_active_dashboard_panel_v1");
       return ["compare", "vault", "watchlist", "ai"].includes(saved) ? saved : null;
     } catch { return null; }
   });
   useEffect(() => {
     try {
+      window.sessionStorage.setItem("na_dashboard_document_v1", String(window.performance.timeOrigin || ""));
       if (["compare", "vault", "watchlist", "ai"].includes(activePanel)) {
         window.sessionStorage.setItem("na_active_dashboard_panel_v1", activePanel);
       } else {
@@ -5284,6 +5290,17 @@ const [errorMsg, setErrorMsg] = useState("");
       }
     } catch {}
   }, [activePanel]);
+  useEffect(() => {
+    // Browser Back/Forward may restore the entire previous document from BFCache.
+    // A tab switch or ordinary refresh is not a new visit and does not reset focus.
+    const onPageShow = (event) => {
+      if (!event.persisted) return;
+      try { window.sessionStorage.removeItem("na_active_dashboard_panel_v1"); } catch {}
+      setActivePanel(null);
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
   const [nexusAiSupportOpen, setNexusAiSupportOpen] = useState(false);
   const [nexusAiSupportMinimized, setNexusAiSupportMinimized] = useState(false);
   const [nexusAiSupportTopic, setNexusAiSupportTopic] = useState("overview");

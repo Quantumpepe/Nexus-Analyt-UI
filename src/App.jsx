@@ -689,6 +689,41 @@ const PALETTE20 = [
 // Local cache (stale-while-revalidate) so live refresh/cold-start won't blank the UI
 const LS_WATCH_ROWS_CACHE = "na_watch_rows_cache_v1";
 const LS_WATCH_FAST_CACHE = "na_watch_fast_cache_v1";
+const LS_WATCH_BOOT_PREFIX = "na_watch_boot_v2_";
+// A wallet-specific display bootstrap. The server remains authoritative for membership.
+// Never read this until Privy confirms the exact current wallet.
+function _nexusWatchBootRead(scope) {
+  if (!scope || scope === "__guest__") return null;
+  try {
+    const saved = JSON.parse(localStorage.getItem(LS_WATCH_BOOT_PREFIX + scope) || "null");
+    if (saved && Array.isArray(saved.items)) {
+      return { items: saved.items, rows: Date.now() - Number(saved.ts || 0) <= 600000 && Array.isArray(saved.rows) ? saved.rows : [] };
+    }
+    // Migrate the previous cache only when it contains a complete, exact-wallet list.
+    const old = JSON.parse(localStorage.getItem(LS_WATCH_FAST_CACHE) || "null");
+    if (old?.scope !== scope || !Array.isArray(old.rows) ||
+        old.signature !== _nexusWatchQuickSignature(old.rows)) return null;
+    const items = old.rows.map(r => ({
+      mode: r.mode, symbol: r.symbol, name: r.name, id: r.id, coingecko_id: r.coingecko_id,
+      chain: r.chain, contract: r.contract, tokenAddress: r.tokenAddress
+    }));
+    return { items, rows: Date.now() - Number(old.ts || 0) <= 600000 ? old.rows : [] };
+  } catch { return null; }
+}
+function _nexusWatchBootRemember(scope, items, rows = null) {
+  if (!scope || scope === "__guest__" || !Array.isArray(items)) return;
+  try {
+    const key = LS_WATCH_BOOT_PREFIX + scope;
+    const old = JSON.parse(localStorage.getItem(key) || "null");
+    // A late snapshot must not restore a list replaced by a newer server sync.
+    if (rows && (!old || _nexusWatchQuickSignature(old.items) !== _nexusWatchQuickSignature(items))) return;
+    const allowed = new Set(items.map(_watchKeyFromItem));
+    const fresh = Array.isArray(rows) ? rows.filter(r => allowed.has(_watchKeyFromRow(r)) && Number(r?.price) > 0) : [];
+    const prior = Array.isArray(old?.rows) ? old.rows.filter(r => allowed.has(_watchKeyFromRow(r))) : [];
+    const merged = fresh.length ? fresh : prior;
+    localStorage.setItem(key, JSON.stringify({ items, rows: merged.slice(0, 160), ts: fresh.length ? Date.now() : Number(old?.ts || 0) }));
+  } catch {}
+}
 // UI-only, wallet-scoped last-known prices. This cache NEVER changes orders, signals or Vault values.
 function _nexusWatchQuickSignature(items) {
   return JSON.stringify((Array.isArray(items) ? items : []).map(_watchKeyFromItem));
@@ -9350,6 +9385,16 @@ const byChain = {};
   }, [walletModalOpen, wallet]);
 
   // watchlist
+  const watchPrivyWallet = privyWallets?.find(w =>
+    ["privy", "embedded"].includes(String(w?.walletClientType || "").toLowerCase()) ||
+    String(w?.connectorType || "").toLowerCase() === "embedded"
+  ) || privyWallets?.[0];
+  const watchAuthAddress = ready && authenticated ? String(watchPrivyWallet?.address || "").toLowerCase() : "";
+  const watchCurrentAddress = String(resolveWalletAddress(wallet) || "").toLowerCase();
+  const watchCacheScope = watchAuthAddress && watchAuthAddress === watchCurrentAddress ? watchAuthAddress : "";
+  const watchBootCache = useMemo(() => _nexusWatchBootRead(watchCacheScope), [watchCacheScope]);
+  const watchActiveScopeRef = useRef(watchCacheScope);
+  watchActiveScopeRef.current = watchCacheScope;
   const [watchItems, setWatchItems] = useState(() => cloneNexusDefaultWatchItems());
   const [watchRows, setWatchRows] = useState(() => cloneNexusDefaultWatchItems().map((it) => ({
     ...it, symbol: String(it?.symbol || "").toUpperCase(),
@@ -9483,6 +9528,7 @@ const byChain = {};
         wallet: wa,
         body: { wallet: wa, wallet_address: wa, items: clean },
       });
+      if (watchActiveScopeRef.current === String(wa).toLowerCase()) _nexusWatchBootRemember(watchActiveScopeRef.current, normalized);
       storeWatchServerTs(res?.updated_ts);
       watchDirtyRef.current = false;
       return res;
@@ -9504,7 +9550,7 @@ const byChain = {};
       fetchWatchSnapshot(guestItems, { force: true, user: false, allowGuest: true });
       return;
     }
-    if (watchSyncBusyRef.current) return;
+    if (!watchCacheScope || watchSyncBusyRef.current) return;
     watchSyncBusyRef.current = true;
 
     try {
@@ -9514,6 +9560,7 @@ const byChain = {};
         wallet: wa,
       });
 
+      if (watchActiveScopeRef.current !== watchCacheScope) return;
       const serverItems = normalizeWatchItems(r?.items || []);
       const localItems = normalizeWatchItems(watchItems || []);
       const serverUpdatedTs = Number(r?.updated_ts || 0) || 0;
@@ -9532,29 +9579,24 @@ const byChain = {};
         // Server wins for normal hydration/sync. This is what makes desktop -> mobile and mobile -> desktop reliable.
         // Clear local tombstones for items that exist on the server, otherwise a coin re-added on another device can stay hidden.
         try { serverItems.forEach((it) => _clearTombstone(_watchKeyFromItem(it))); } catch {}
-        if (serverSig !== localSig) {
-          watchApplyingServerRef.current = true;
-          setWatchItems(serverItems);
-          watchApplyingServerRef.current = false;
-        }
+        watchApplyingServerRef.current = true;
+        setWatchItems(prev => sig(prev) === serverSig ? prev : serverItems);
+        watchApplyingServerRef.current = false;
+        _nexusWatchBootRemember(watchCacheScope, serverItems);
         storeWatchServerTs(serverUpdatedTs);
       }
 
       setWatchSyncedWallet(wa);
-      // Avoid a second market-data fetch (and forced Compare refresh) on every 15s sync.
-      // The independent 30s Watchlist and 90s Compare refresh loops remain active.
-      if (neverSynced || serverSig !== localSig) {
-        fetchWatchSnapshot(serverItems, { force: true, user: false });
-      }
-      if (serverSig !== localSig) setCompareForceNonce((n) => n + 1);
+      // The list-key effect starts one market snapshot; Compare reacts to its exact identity key.
+      // Do not queue a duplicate snapshot or abort Compare just because list hydration completed.
     } catch (e) {
       console.warn("watchlist sync failed", e);
-      fetchWatchSnapshot();
+      // A cached list can still refresh independently; never fetch the previous wallet's list.
     } finally {
       watchSyncBusyRef.current = false;
       watchApplyingServerRef.current = false;
     }
-  }, [wallet, token, watchItems, normalizeWatchItems, setWatchItems, watchSyncedWallet, setWatchSyncedWallet, saveWatchlistToServer, storeWatchServerTs]);
+  }, [wallet, token, watchCacheScope, watchItems, normalizeWatchItems, setWatchItems, watchSyncedWallet, setWatchSyncedWallet, saveWatchlistToServer, storeWatchServerTs]);
 
   // Persist local watchlist edits explicitly in add/remove/reorder handlers.
   // Do NOT autosave every watchItems change: server hydration also changes watchItems,
@@ -9584,6 +9626,8 @@ const byChain = {};
     const items = normalizeWatchItems(watchItems || []);
     const rows = Array.isArray(watchRows) ? watchRows : [];
     const rowMap = new Map(rows.map((r) => [_watchKeyFromRow(r), r]));
+    const bootRows = watchCacheScope ? (watchBootCache?.rows || []) : [];
+    const bootMap = new Map(bootRows.map(r => [_watchKeyFromRow(r), r]));
 
     return items.map((it) => {
       const mode = String(it?.mode || "market").toLowerCase();
@@ -9591,7 +9635,9 @@ const byChain = {};
       const contract = String(it?.contract || it?.tokenAddress || "").toLowerCase();
       const cgId = String(it?.coingecko_id || it?.id || "").toLowerCase();
       const key = _watchKeyFromItem(it);
-      const row = rowMap.get(key) || {};
+      const current = rowMap.get(key);
+      const cached = bootMap.get(key);
+      const row = Number(current?.price) > 0 || !cached ? (current || {}) : { ...cached, nexusCachedDisplay: true };
 
       const base = {
         ...it,
@@ -9631,7 +9677,7 @@ const byChain = {};
         coingecko_id: mode !== "dex" ? String(row?.coingecko_id || row?.id || cgId).toLowerCase() : row?.coingecko_id,
       };
     });
-  }, [watchItems, watchRows, normalizeWatchItems]);
+  }, [watchItems, watchRows, normalizeWatchItems, watchCacheScope, watchBootCache]);
 
   const rankWatchRows = useCallback((inputRows, mode) => {
     const rows = Array.isArray(inputRows) ? [...inputRows] : [];
@@ -11775,7 +11821,7 @@ _writePairExplainCache(pairStr, PAIR_EXPLAIN_TF, series);
   }, [bestPairsAll, bestPairsSortMode]);
   const bestPairsToShow = useMemo(() => (showTop10Pairs ? bestPairsSorted.slice(0, 10) : bestPairsSorted), [showTop10Pairs, bestPairsSorted]);
   // Compare view uses only the matching range/asset identity, never last-good data from another range.
-  const compareDisplayData = useMemo(() => compareDisplayState.key === compareDisplayKey ? compareDisplayState.series : (_cmpGetCached(compareSymbols,compareFetchRange,compareCoinIds)||{}), [compareDisplayState,compareDisplayKey]);
+  const compareDisplayData = useMemo(() => compareDisplayState.key === compareDisplayKey && Object.values(compareDisplayState.series || {}).some(p => Array.isArray(p) && p.length) ? compareDisplayState.series : (_cmpGetCached(compareSymbols,compareFetchRange,compareCoinIds)||{}), [compareDisplayState,compareDisplayKey]);
   const comparePeriodData = useMemo(() => comparePeriodView(compareDisplayData,timeframe), [compareDisplayData,timeframe]);
   const compareReferenceRange = timeframe === "1Y" ? "2Y" : "1Y";
   const compareReferenceKey = _cmpKey(compareSymbols,compareReferenceRange,compareCoinIds);
@@ -16432,8 +16478,8 @@ useEffect(() => {
           setTimeframe(serverTf || "90D");
           setIndexMode(!!serverIndex);
           setAiSelected(serverAi);
-          try { localStorage.removeItem(LS_COMPARE_SERIES_CACHE); localStorage.removeItem(LS_COMPARE_STORE); } catch {}
-          setCompareForceNonce((n) => n + 1);
+          // Historical market series are keyed by exact assets and range. Keep them during hydration.
+          // The compareDisplayKey effect fetches the newly selected range/identity.
         }
         if (serverUi.watchSortMode != null) setWatchSortMode(String(serverUi.watchSortMode || "manual"));
         if (serverUi.gridMode != null) setGridMode(String(serverUi.gridMode || "normal"));
@@ -18233,10 +18279,8 @@ const [aiLoading, setAiLoading] = useState(false);
   }, [token, wallet, setWatchRows]);
 
   const fetchWatchSnapshot = async (itemsOverride = null, opts = {}) => {
-    if (!wallet && !opts?.allowGuest) {
-      setWatchRows([]);
-      return;
-    }
+    if (!wallet && !opts?.allowGuest) return;
+    if (wallet && !watchCacheScope) return;
     if (inflightWatch.current) {
       // If a refresh is requested while a snapshot is already in-flight, queue exactly one refresh.
       watchRefreshQueued.current = true;
@@ -18258,6 +18302,7 @@ const [aiLoading, setAiLoading] = useState(false);
       }
       const snapPath = wa ? `/api/watchlist/snapshot?wallet=${encodeURIComponent(wa)}&wallet_address=${encodeURIComponent(wa)}` : "/api/watchlist/snapshot";
       const r = await api(snapPath, { method: "POST", token, wallet: wa || wallet, body: { wallet: wa || wallet, wallet_address: wa || wallet, items: (itemsOverride ?? watchItems) } });
+      if (wallet && watchActiveScopeRef.current !== watchCacheScope) return;
       const nextRowsRaw = (r?.results || r?.rows || []);
       // Merge-only rule: watchItems is the source of truth. Never resurrect removed items.
       const allowedKeys = new Set(((itemsOverride ?? watchItems) || []).map(_watchKeyFromItem));
@@ -18269,6 +18314,7 @@ const [aiLoading, setAiLoading] = useState(false);
         return allowedKeys.has(k);
       });
       _nexusWatchQuickWrite(wa || "__guest__", requestedItems, nextRows);
+      if (watchCacheScope) _nexusWatchBootRemember(watchCacheScope, requestedItems, nextRows);
       let mergedRows = [];
       setWatchRows((prev0) => {
         const prev = Array.isArray(prev0) ? prev0 : [];
@@ -18362,10 +18408,17 @@ const [aiLoading, setAiLoading] = useState(false);
     }
   };
 
+  // Restore only a Privy-verified wallet's previous list. This is not a server write.
+  useEffect(() => {
+    if (!watchCacheScope || !watchBootCache || watchSyncedWallet === watchCacheScope || watchDirtyRef.current) return;
+    setWatchItems(normalizeWatchItems(watchBootCache.items));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchCacheScope, watchBootCache]);
+
   useEffect(() => {
     syncWatchlistFromServer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wallet]);
+  }, [wallet, watchCacheScope, token]);
   useInterval(syncWatchlistFromServer, 15000, !!wallet);
   useInterval(syncAppStateFromServer, 15000, !!wallet);
 
@@ -18399,11 +18452,13 @@ const [aiLoading, setAiLoading] = useState(false);
     .join("|");
 }, [watchItems]);
 
+  const watchCanFetch = !!watchCacheScope && (watchSyncedWallet === watchCacheScope ||
+    (!!watchBootCache && _nexusWatchQuickSignature(watchItems) === _nexusWatchQuickSignature(watchBootCache.items)));
   useEffect(() => {
-    if (!watchItems || !watchItems.length) return;
+    if (!watchCanFetch || !watchItems?.length) return;
     fetchWatchSnapshot();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchlistKey]);
+  }, [watchlistKey, watchCacheScope, watchCanFetch]);
 
   // Normal market/watchlist refresh:
   // Keep this slower than Grid execution. It updates prices, 24h data and mini charts.
@@ -18411,7 +18466,7 @@ const [aiLoading, setAiLoading] = useState(false);
   useInterval(
     () => fetchWatchSnapshot(null, { force: true, user: false }),
     30000,
-    !!wallet && Array.isArray(watchItems) && watchItems.length > 0
+    watchCanFetch && Array.isArray(watchItems) && watchItems.length > 0
   );
 
   // compare fetch (batched /api/compare)
@@ -18442,7 +18497,8 @@ const [aiLoading, setAiLoading] = useState(false);
     // Show cached series immediately (SWR) so chart renders without waiting for backend
     // NOTE: fetchRange can be overridden (used for preloading 2Y while keeping UI timeframe at 90D).
     const fetchRange = (opts && opts.fetchRangeOverride) ? String(opts.fetchRangeOverride).toUpperCase() : _compareFetchRange(timeframe);
-    const cached = (opts.force || opts.noCache) ? null : _cmpGetCached(compareSymbols, fetchRange, compareCoinIds);
+    // A forced network refresh must not bypass cached display data.
+    const cached = _cmpGetCached(compareSymbols, fetchRange, compareCoinIds);
     if (cached && Object.keys(cached || {}).length) {
       setCompareSeries(cached);
       setCompareDisplayState({key:_cmpKey(compareSymbols,fetchRange,compareCoinIds),series:cached});
@@ -30916,6 +30972,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
             </div>
           </div>
 
+          {sortedWatchRows.some(r => r?.nexusCachedDisplay) && <div className="muted tiny">Last known prices · Updating…</div>}
           <div className="panelScroll"><div className="watchTable">
             {!isWatchSidebarCompact ? (
               <>

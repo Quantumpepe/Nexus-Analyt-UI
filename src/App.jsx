@@ -3732,9 +3732,9 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
       const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = `${engine.toLowerCase()}-event-history-${stamp}.json`; a.click(); URL.revokeObjectURL(url); return;
     }
-    const cols = ["ts","eventType","status","sessionId","slotId","swapCurrency","swapProceeds","swapCostBasis","swapDifferenceBeforeFees","chain","asset","side","priceUsd","quantity","budgetUsd","grossUsd","costsUsd","netUsd","estimatedGrossUsd","estimatedExitCostsUsd","estimatedNetUsd","source","operationStatus","receiptStatus","gasUsedNative","reason","txHash"];
+    const cols = ["ts","eventType","status","sessionId","slotId","accountingSource","swapCheckedAt","swapCurrency","swapProceeds","swapCostBasis","swapDifferenceBeforeFees","chain","asset","side","priceUsd","quantity","budgetUsd","grossUsd","costsUsd","netUsd","estimatedGrossUsd","estimatedExitCostsUsd","estimatedNetUsd","source","operationStatus","receiptStatus","gasUsedNative","reason","txHash"];
     const esc = (v) => `"${String(v ?? "").replaceAll('"','""')}"`;
-    const lines = [cols.join(","), ...filtered.map((ev) => { const s = ev.swapAccounting; const row = {...ev, swapCurrency:s?.currency, swapProceeds:s?.proceeds, swapCostBasis:s?.costBasis, swapDifferenceBeforeFees:s?.difference}; return cols.map((c) => esc(row[c] ?? "")).join(","); })];
+    const lines = [cols.join(","), ...filtered.map((ev) => { const s = ev.swapAccounting; const row = {...ev, swapCheckedAt:s?.checkedAt, swapCurrency:s?.currency, swapProceeds:s?.proceeds, swapCostBasis:s?.costBasis, swapDifferenceBeforeFees:s?.difference}; return cols.map((c) => esc(row[c] ?? "")).join(","); })];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = `${engine.toLowerCase()}-event-history-${stamp}.csv`; a.click(); URL.revokeObjectURL(url);
   };
@@ -3768,7 +3768,7 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
             <div>{ev?.chain || "—"} · {ev?.side || ev?.action || "—"}{px > 0 ? ` · Entry/Exit ${fmtUsd(px)}` : " · Preis —"}{Number(ev?.quantity || 0) > 0 ? ` · Qty ${fmtQty(Number(ev.quantity))}` : ""}</div>
             {(ev.sessionId != null || ev.slotId != null) && <div>Session {ev.sessionId || "—"} · Slot/Order {ev.slotId ?? "—"}</div>}
             {ev.operationStatus && <div>Operation: {ev.operationStatus}</div>}
-            {ev.swapAccounting && <div>Verified swap amounts · Proceeds {ev.swapAccounting.proceeds} {ev.swapAccounting.currency} · Average cost {ev.swapAccounting.costBasis} · Difference {ev.swapAccounting.difference} {ev.swapAccounting.currency} before separate fees and gas</div>}
+            {ev.swapAccounting && <div>{ev.accountingSource === "SAVED_CHECK" ? "Saved swap check" : "Current swap check"} · {new Date(ev.swapAccounting.checkedAt * 1000).toLocaleString()} · Proceeds {ev.swapAccounting.proceeds} {ev.swapAccounting.currency} · Average cost {ev.swapAccounting.costBasis} · Difference {ev.swapAccounting.difference} {ev.swapAccounting.currency} before separate fees and gas</div>}
             {estimate !== null && <div>Pre-exit estimate only · Gross {estimateValue(ev.estimatedGrossUsd)} · Exit costs {estimateValue(ev.estimatedExitCostsUsd)} · Net {estimateValue(estimate)}</div>}
             {!diagnostic && <div>Budget {hasAmount ? fmtUsd(Number(ev?.budgetUsd || ev?.amountUsd)) : "—"} · Gross {gross !== null ? fmtUsd(gross) : "—"} · Costs {costs !== null ? fmtUsd(costs) : "—"} · Net {net !== null ? `${net >= 0 ? "+" : ""}${fmtUsd(net)}` : "—"}</div>}
             <div style={{ fontSize: 10, color: ev?.txHash ? "#a8e3ff" : "#ffd38a" }}>

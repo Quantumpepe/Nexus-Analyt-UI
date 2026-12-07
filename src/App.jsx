@@ -1403,6 +1403,23 @@ function withWalletQuery(path, walletLike = "") {
   return `${url}${sep}wallet=${encodeURIComponent(wa)}&wallet_address=${encodeURIComponent(wa)}`;
 }
 
+let sessionTokenProvider = null;
+function isSessionApi(path) {
+  return /^\/api\/(?:grid|rotation-sessions|nkr|trader|live|shadow\/health|nexus\/(?:trading|nkr|panic-protect|live-reservation|engine-history|shadow\/executor|decision-log))(?:[/?]|$)/.test(path);
+}
+
+async function sessionBearer(path, supplied) {
+  const token = String(supplied || "").trim();
+  if (!isSessionApi(path) || !sessionTokenProvider) return token;
+  // Preserve backend-signed sessions. Refresh Privy credentials before sending,
+  // never replay a state-changing request after an authentication error.
+  if (token && !/^eyJ[^.]+\.eyJ[^.]+\.[^.]+$/.test(token)) return token;
+  const provider = sessionTokenProvider;
+  const fresh = String((await provider()) || "").trim();
+  if (provider !== sessionTokenProvider || !fresh) throw new Error("Sign in again to continue.");
+  return fresh;
+}
+
 async function api(
   path,
   { method = "GET", token, body, signal, wallet } = {}
@@ -1414,7 +1431,7 @@ async function api(
   // - Frontend must NOT contain backend/API secrets.
   // - Use the user/session token when available, plus credentials: "include" for cookies.
   const candidates = [];
-  const t = (token || "").trim();
+  const t = await sessionBearer(path, token);
   if (t) candidates.push(t);
 
   // Deduplicate while preserving order
@@ -1440,8 +1457,8 @@ async function api(
     // GET requests already receive wallet + wallet_address as query params via withWalletQuery().
     // Adding a custom X-Wallet-Address header to every GET turns simple GETs into CORS preflight
     // pairs (OPTIONS + GET). That doubled/throttled the app with thousands of network rows.
-    // Keep the wallet header only for non-GET requests where JSON body actions may need it.
-    if (wa && method !== "GET") {
+    // Authenticated session reads also need the wallet assertion for Privy verification.
+    if (wa && (method !== "GET" || (bearer && isSessionApi(requestPath)))) {
       headers["X-Wallet-Address"] = wa;
     }
 
@@ -32901,6 +32918,14 @@ const handlePanelActivate = useCallback((name) => (e) => {
 
 export default function App() {
   const { ready, authenticated, getAccessToken } = usePrivy();
+  useEffect(() => {
+    if (!ready || !authenticated) return;
+    const provider = () => getAccessToken();
+    sessionTokenProvider = provider;
+    return () => {
+      if (sessionTokenProvider === provider) sessionTokenProvider = null;
+    };
+  }, [ready, authenticated, getAccessToken]);
   const { wallets: systemWallets = [] } = useWallets();
   const { addSigners } = useSigners();
   const _privySignerSetupInFlight = useRef(false);

@@ -3732,7 +3732,7 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
       const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = `${engine.toLowerCase()}-event-history-${stamp}.json`; a.click(); URL.revokeObjectURL(url); return;
     }
-    const cols = ["ts","eventType","status","sessionId","slotId","chain","asset","side","priceUsd","quantity","budgetUsd","grossUsd","costsUsd","netUsd","reason","txHash"];
+    const cols = ["ts","eventType","status","sessionId","slotId","chain","asset","side","priceUsd","quantity","budgetUsd","grossUsd","costsUsd","netUsd","estimatedGrossUsd","estimatedExitCostsUsd","estimatedNetUsd","source","operationStatus","receiptStatus","reason","txHash"];
     const esc = (v) => `"${String(v ?? "").replaceAll('"','""')}"`;
     const lines = [cols.join(","), ...filtered.map((ev) => cols.map((c) => esc(ev?.[c] ?? "")).join(","))];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
@@ -3760,18 +3760,24 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
           const hasAmount = Number(ev?.budgetUsd || ev?.amountUsd || 0) > 0;
           const gross = historyNumber(ev.grossUsd, ev.gross_profit_usd), costs = historyNumber(ev.costsUsd, ev.fees_usd);
           const isConfirmed = ev?.onchainConfirmed === true;
+          const estimate = historyNumber(ev.estimatedNetUsd);
+          const diagnostic = ["WORKER_DIAGNOSTIC","OPERATION_LOG"].includes(ev.source);
+          const estimateValue = value => historyNumber(value) === null ? "—" : fmtUsd(Number(value));
           return <div key={ev?.eventKey || `${engine}-${ts}-${i}`} className="muted tiny" style={{ borderTop: "1px solid rgba(255,255,255,.06)", paddingTop: 6 }}>
             <div><b style={{ color: net > 0 ? "#86efac" : net < 0 ? "#ff8a8a" : "#8bdcff" }}>{when} · {ev?.asset || ev?.symbol || "ASSET"} · {status}</b></div>
             <div>{ev?.chain || "—"} · {ev?.side || ev?.action || "—"}{px > 0 ? ` · Entry/Exit ${fmtUsd(px)}` : " · Preis —"}{Number(ev?.quantity || 0) > 0 ? ` · Qty ${fmtQty(Number(ev.quantity))}` : ""}</div>
-            <div>Budget {hasAmount ? fmtUsd(Number(ev?.budgetUsd || ev?.amountUsd)) : "—"} · Gross {gross !== null ? fmtUsd(gross) : "—"} · Costs {costs !== null ? fmtUsd(costs) : "—"} · Net {net !== null ? `${net >= 0 ? "+" : ""}${fmtUsd(net)}` : "—"}</div>
+            {(ev.sessionId != null || ev.slotId != null) && <div>Session {ev.sessionId || "—"} · Slot/Order {ev.slotId ?? "—"}</div>}
+            {ev.operationStatus && <div>Operation: {ev.operationStatus}</div>}
+            {estimate !== null && <div>Pre-exit estimate only · Gross {estimateValue(ev.estimatedGrossUsd)} · Exit costs {estimateValue(ev.estimatedExitCostsUsd)} · Net {estimateValue(estimate)}</div>}
+            {!diagnostic && <div>Budget {hasAmount ? fmtUsd(Number(ev?.budgetUsd || ev?.amountUsd)) : "—"} · Gross {gross !== null ? fmtUsd(gross) : "—"} · Costs {costs !== null ? fmtUsd(costs) : "—"} · Net {net !== null ? `${net >= 0 ? "+" : ""}${fmtUsd(net)}` : "—"}</div>}
             <div style={{ fontSize: 10, color: ev?.txHash ? "#a8e3ff" : "#ffd38a" }}>
-              {ev?.txHash ? (isConfirmed ? "Blockchain receipt confirmed" : ev?.receiptStatus === "FAILED" ? "Blockchain receipt FAILED / reverted" : "TX recorded · blockchain receipt not independently checked") : "Session status only · no blockchain tx recorded"}
+              {ev?.txHash ? (isConfirmed ? "Blockchain receipt confirmed" : ev?.receiptStatus === "FAILED" ? "Blockchain receipt FAILED / reverted" : "TX recorded · blockchain receipt not independently checked") : diagnostic ? "Execution diagnostic · no transaction hash recorded" : "Session status only · no blockchain tx recorded"}
             </div>
             {ev?.gasUsedNative ? <div>On-chain gas: {ev.gasUsedNative} {ev.chain === "BNB" ? "BNB" : ev.chain === "POL" ? "POL" : "ETH"} (USD value unknown)</div> : null}
             {Array.isArray(ev?.tradeExecutedRaw) && ev.tradeExecutedRaw.length ? <div>Verified trade raw units: {ev.tradeExecutedRaw.map((t) => `${t.amountInRaw} → ${t.amountOutRaw}`).join("; ")}</div> : null}
             {ev?.reason ? <div>Reason: {toUserFacingReason(ev.reason)}</div> : null}{ev?.txHash ? <div className="mono">Tx: {ev.txHash}</div> : null}
           </div>;
-        }) : <div className="muted tiny">No saved {engine.toLowerCase()} events yet.</div>}
+        }) : <div className="muted tiny">{rows.length ? `No ${filter} events in the loaded history.` : `No saved ${engine.toLowerCase()} events yet.`}</div>}
       </div>
     </details>
   );

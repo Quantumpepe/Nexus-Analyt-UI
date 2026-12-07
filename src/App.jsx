@@ -33169,7 +33169,7 @@ export default function App() {
       if (bearer) headers.Authorization = `Bearer ${bearer}`;
       if (footerWallet) headers["X-Wallet-Address"] = footerWallet;
       const qs = footerWallet ? `?wallet=${encodeURIComponent(footerWallet)}&wallet_address=${encodeURIComponent(footerWallet)}` : "";
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/signal-data-quality${qs}`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/signal-data-quality${qs}`, {
         cache: "no-store", credentials: "include", headers,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -33197,7 +33197,7 @@ export default function App() {
         if (footerWallet) headers["X-Wallet-Address"] = footerWallet;
         // Preserve existing global worker heartbeat/startup behavior without tying UI data to this wallet.
         try { await fetch(`${API_BASE}/api/nexus/engine-runtime/status${walletParam}`, { cache: "no-store", credentials: "include", headers }); } catch (_) {}
-        const res = await fetch(`${API_BASE}/api/nexus/system-info/global-overview${walletParam}`, { cache: "no-store", credentials: "include", headers });
+        const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/global-overview${walletParam}`, { cache: "no-store", credentials: "include", headers });
         if (!alive || !res.ok) return;
         const data = await res.json();
         if (!data || typeof data !== "object") return;
@@ -33235,7 +33235,7 @@ export default function App() {
         const headers = { Accept: "application/json" };
         if (bearer) headers.Authorization = `Bearer ${bearer}`;
         if (footerWallet) headers["X-Wallet-Address"] = footerWallet;
-        const res = await fetch(`${API_BASE}${path}`, { cache: "no-store", credentials: "include", headers, signal: controller.signal });
+        const res = await fetchVerifiedSystem(`${API_BASE}${path}`, { cache: "no-store", credentials: "include", headers, signal: controller.signal });
         return res.ok ? await res.json() : null;
       } catch {
         return null;
@@ -33359,7 +33359,7 @@ export default function App() {
       if (!(privyPolicyCatalog || []).length) {
         await _loadPrivyPolicyCatalog();
       }
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/privy-policy/preview`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/privy-policy/preview`, {
         method: "POST", cache: "no-store", credentials: "include", headers: _authHeaders(),
         body: JSON.stringify({ chainId: Number(privyPolicyChainId) }),
       });
@@ -33387,7 +33387,7 @@ export default function App() {
     setPrivyPolicyBusy("apply");
     setPrivyPolicyMsg("Applying signed Privy policy update from the backend...");
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/privy-policy/apply`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/privy-policy/apply`, {
         method: "POST", cache: "no-store", credentials: "include", headers: _authHeaders(),
         body: JSON.stringify({ chainId: Number(privyPolicyChainId), confirmationToken: privyPolicyPreview.confirmationToken }),
       });
@@ -33443,6 +33443,18 @@ export default function App() {
       throw new Error("No valid Privy session. Please sign in again.");
     }
     return privyToken;
+  };
+  const fetchVerifiedSystem = async (url, options = {}) => {
+    const target = new URL(url, window.location.href);
+    const api = new URL(API_BASE || "/", window.location.href);
+    if (target.origin !== api.origin || !target.pathname.startsWith(api.pathname.replace(/\/$/, "") + "/api/")) {
+      throw new Error("Invalid Nexus API destination");
+    }
+    const token = await _getCapitalAuditPrivyToken();
+    const headers = new Headers(options.headers);
+    headers.set("Authorization", "Bearer " + token);
+    headers.set("X-Wallet-Address", String(footerWallet).trim());
+    return fetch(target.href, { ...options, headers, redirect: "error" });
   };
 
   // BUILD599: No auto-scan. Only the owner can explicitly read their own
@@ -33732,7 +33744,7 @@ export default function App() {
       const timeoutId = window.setTimeout(() => controller.abort(), 20000);
       let res;
       try {
-        res = await fetch(`${API_BASE}/api/nexus/system-info/nkr-session-audit`, {
+        res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/nkr-session-audit`, {
           method: "GET",
           cache: "no-store",
           credentials: "include",
@@ -33788,7 +33800,7 @@ export default function App() {
       // Prefer BUILD365 endpoint (NKR + Trader, Grid excluded by policy).
       try {
         const q = new URLSearchParams({ wallet: footerWallet, wallet_address: footerWallet });
-        const res = await fetch(`${API_BASE}/api/nexus/system-info/onchain-sessions?${q.toString()}`, {
+        const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/onchain-sessions?${q.toString()}`, {
           cache: "no-store", credentials: "include", headers: _authHeaders(), signal: controller.signal,
         });
         const data = await res.json().catch(() => ({}));
@@ -33831,7 +33843,7 @@ export default function App() {
             wallet: footerWallet, wallet_address: footerWallet, engine: job.engine,
             chainId: String(job.chainId), vault: job.vault,
           });
-          const res = await fetch(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, {
+          const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, {
             cache: "no-store", credentials: "include", headers: _authHeaders(), signal: controller.signal,
           });
           const data = await res.json().catch(() => ({}));
@@ -33900,7 +33912,7 @@ export default function App() {
     const timeoutId = window.setTimeout(() => controller.abort(), 35000);
     try {
       const q = new URLSearchParams({ wallet: wa, wallet_address: wa });
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/onchain-sessions?${q.toString()}`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/onchain-sessions?${q.toString()}`, {
         cache: "no-store", credentials: "include", headers: _authHeaders(), signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));
@@ -33964,7 +33976,7 @@ export default function App() {
     setExactOrphanRecoveryBusyKey(busyKey);
     setOwnerAdminMsg(`Stopping and finalizing exact ${_coreVaultEngineLabel(normalizedEngine)} ${normalizedChain} session #${sid}...`);
     try {
-      const res = await fetch(`${API_BASE}/api/live/stop-orphan-session`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/live/stop-orphan-session`, {
         method: "POST", cache: "no-store", credentials: "include", headers: _authHeaders(),
         body: JSON.stringify({ engine: normalizedEngine, chain: normalizedChain, chainId: Number(chainId || 0), sessionId: sid }),
       });
@@ -33981,7 +33993,7 @@ export default function App() {
         const pollTraderFinalized = async (attempt = 0) => {
           try {
             const q = new URLSearchParams({ wallet: footerWallet, wallet_address: footerWallet, engine: "TRADER", chainId: String(Number(chainId || ({ ETH: 1, BNB: 56, POL: 137 }[normalizedChain] || 0))) });
-            const rr = await fetch(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
+            const rr = await fetchVerifiedSystem(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
             const rd = await rr.json().catch(() => ({}));
             const row = (Array.isArray(rd?.sessions) ? rd.sessions : []).find((x) => Number(x?.sessionId || 0) === sid);
             if (rr.ok && (String(row?.statusLabel || "").toUpperCase() === "FINALIZED" || Number(row?.statusId || 0) === 4)) {
@@ -34028,7 +34040,7 @@ export default function App() {
     setOwnerAdminBusy(`Stale ${normalizedEngine} recovery ${sessionId}`);
     setOwnerAdminMsg(`Starting ${engineLabel} recovery for CoreVault session #${sessionId}...`);
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/live-reservation/recover`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/live-reservation/recover`, {
         method: "POST", cache: "no-store", credentials: "include", headers: _authHeaders(),
         body: JSON.stringify({ engine: normalizedEngine, chainId: Number(chainId), vault, chain, execute: true, sessionId: Number(sessionId) }),
       });
@@ -34041,7 +34053,7 @@ export default function App() {
       while (Date.now() < deadline) {
         await new Promise((resolve) => window.setTimeout(resolve, 2000));
         const q = new URLSearchParams({ wallet: footerWallet, wallet_address: footerWallet, jobId, engine: normalizedEngine });
-        const poll = await fetch(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
+        const poll = await fetchVerifiedSystem(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
         const pd = await poll.json().catch(() => ({}));
         if (!poll.ok || !pd?.job) throw new Error(pd?.error || `Recovery status failed (${poll.status})`);
         const job = pd.job;
@@ -34065,7 +34077,7 @@ export default function App() {
     if (!canOpenSystemInfo) return;
     const walletParam = footerWallet ? `?wallet=${encodeURIComponent(footerWallet)}&wallet_address=${encodeURIComponent(footerWallet)}` : "";
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/system-info-owner-panel${walletParam}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info-owner-panel${walletParam}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
       const data = await res.json().catch(() => null);
       if (res.ok && data) setSystemInfoStatus(stripGateObjects(data));
     } catch {}
@@ -34074,7 +34086,7 @@ export default function App() {
   const _scanEvmRegistry = async () => {
     setEvmRegistryBusy("scan"); setEvmRegistryMsg("");
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/evm-token-registry/scan`, { method: "POST", credentials: "include", headers: _authHeaders(), body: "{}" });
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/evm-token-registry/scan`, { method: "POST", credentials: "include", headers: _authHeaders(), body: "{}" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       setEvmRegistryMsg(`Scan complete: ${data?.registry?.counts?.total ?? 0} EVM token contracts tracked.`);
@@ -34087,7 +34099,7 @@ export default function App() {
     const key = `${decision}-${token?.chain_id}-${token?.token_address}`;
     setEvmRegistryBusy(key); setEvmRegistryMsg("");
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/evm-token-registry/decision`, { method: "POST", credentials: "include", headers: _authHeaders(), body: JSON.stringify({ chainId: token?.chain_id, tokenAddress: token?.token_address, decision }) });
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/evm-token-registry/decision`, { method: "POST", credentials: "include", headers: _authHeaders(), body: JSON.stringify({ chainId: token?.chain_id, tokenAddress: token?.token_address, decision }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       setEvmRegistryMsg(decision === "APPROVE" ? `${token?.symbol || "Token"} approved centrally. On-chain CoreVault configuration is still required before live use.` : `${token?.symbol || "Token"}: ${decision.toLowerCase()} saved.`);
@@ -34117,7 +34129,7 @@ export default function App() {
   const _startLiveExecutorTest = async () => {
     setLiveSetupBusy("live-test"); setLiveSetupMsg("");
     try {
-      const response = await fetch(`${API_BASE}/api/nexus/privy-trading/test/start`, { method: "POST", credentials: "include", headers: _authHeaders(), body: "{}" });
+      const response = await fetchVerifiedSystem(`${API_BASE}/api/nexus/privy-trading/test/start`, { method: "POST", credentials: "include", headers: _authHeaders(), body: "{}" });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error((result?.blockers || []).join(", ") || result?.error || `HTTP ${response.status}`);
       setLiveSetupMsg(`Delegated 1 USDC Trader test queued: ${result.jobId}`); setTimeout(() => window.location.reload(), 5000);
@@ -34229,7 +34241,7 @@ export default function App() {
   };
 
   const _prepareOwnerAdminAction = async (payload) => {
-    const response = await fetch(`${API_BASE}/api/nexus/core-vault/admin/prepare-action`, {
+    const response = await fetchVerifiedSystem(`${API_BASE}/api/nexus/core-vault/admin/prepare-action`, {
       method: "POST", credentials: "include", headers: _authHeaders(), body: JSON.stringify(payload),
     });
     const result = await response.json().catch(() => ({}));
@@ -34408,7 +34420,7 @@ export default function App() {
         view,
       });
       const verifiedToken = await _getCapitalAuditPrivyToken();
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/strategist-diagnostics?${qs.toString()}`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/strategist-diagnostics?${qs.toString()}`, {
         method: "GET", cache: "no-store", credentials: "include", headers: _authHeaders(verifiedToken),
       });
       const data = await res.json();
@@ -34441,7 +34453,7 @@ export default function App() {
       if (ownerWallet) params.set("wallet", ownerWallet);
       if (chainId > 0) params.set("chain_id", String(chainId));
       if (sessionId !== "" && sessionId != null) params.set("session_id", String(sessionId));
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/evm-diagnostics?${params.toString()}`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/evm-diagnostics?${params.toString()}`, {
         cache: "no-store",
         credentials: "include",
         headers: _authHeaders(),

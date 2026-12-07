@@ -3689,22 +3689,42 @@ function isRetiredShadowEvent(event) {
   return tags.some((value) => /(^|[^a-z])(shadow|paper[-_ ]?only|simulated)(?=$|[^a-z])/i.test(String(value || "")));
 }
 
+function historyNumber(...values) {
+  for (const v of values) {
+    if ((typeof v !== "number" && typeof v !== "string") || String(v).trim() === "") continue;
+    if (Number.isFinite(Number(v))) return Number(v);
+  }
+  return null;
+}
+
+function historyNet(ev) {
+  return historyNumber(ev.netUsd, ev.net_usd, ev.netProfitUsd, ev.net_profit_usd, ev.profitUsd, ev.pnlUsd, ev.realized_pnl);
+}
+
+function historyMatches(ev, filter) {
+  const tokens = [ev.status, ev.eventType, ev.event_type, ev.action, ev.side, ev.receiptStatus, ev.operationStatus]
+    .map(x => String(x || "").toUpperCase()).join(" ").split(/[^A-Z0-9]+/);
+  const has = (...names) => names.some(name => tokens.includes(name));
+  if (filter === "ALL") return true;
+  if (filter === "ONCHAIN") return /^0x[a-f0-9]{64}$/i.test(String(ev.txHash || ev.tx_hash || ""));
+  const failed = has("ERROR","FAILED","FAIL","FAILURE","BLOCKED","REVERT","REVERTED","REJECTED");
+  if (filter === "ERROR") return failed;
+  if (failed) return false;
+  if (filter === "PROFIT") return historyNet(ev) > 0;
+  if (filter === "LOSS") return historyNet(ev) < 0;
+  const closed = has("EXIT","CLOSE","CLOSED","SELL","SETTLED","STOPPED","FINALIZED","CANCELLED","CANCELED","EXPIRED");
+  const opened = has("ENTRY","BUY","OPEN","OPENED","ACTIVE","RUNNING","STARTED","RESUMED");
+  if (filter === "OPEN") return opened && !closed;
+  if (filter === "CLOSED") return closed || (!opened && has("FILLED"));
+  return false;
+}
+
 function EngineEventHistory({ engine, events = [], onVerify }) {
   const [showAll, setShowAll] = useState(false);
   const [filter, setFilter] = useState("ALL");
   // BUILD602: only real/live/monitor records belong in visible event history.
   const rows = (Array.isArray(events) ? events : []).filter((ev) => !isRetiredShadowEvent(ev));
-  const filtered = rows.filter((ev) => {
-    const status = String(ev?.status || ev?.eventType || ev?.action || "EVENT").toUpperCase();
-    if (filter === "ALL") return true;
-    if (filter === "ONCHAIN") return /^0x[a-fA-F0-9]{64}$/.test(String(ev?.txHash || ""));
-    if (filter === "OPEN") return status.includes("OPEN") || status.includes("ACTIVE") || status.includes("RUNNING");
-    if (filter === "CLOSED") return status.includes("CLOSED") || status.includes("FILLED") || status.includes("SETTLED") || status.includes("STOPPED");
-    if (filter === "PROFIT") return Number(ev?.netUsd ?? ev?.profitUsd ?? ev?.pnlUsd ?? 0) > 0;
-    if (filter === "LOSS") return Number(ev?.netUsd ?? ev?.profitUsd ?? ev?.pnlUsd ?? 0) < 0;
-    if (filter === "ERROR") return status.includes("ERROR") || status.includes("FAIL") || status.includes("BLOCKED");
-    return true;
-  });
+  const filtered = rows.filter(ev => historyMatches(ev, filter));
   const visible = showAll ? filtered : filtered.slice(0, 10);
   const exportFile = (kind) => {
     const stamp = Date.now();
@@ -3712,7 +3732,7 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
       const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = `${engine.toLowerCase()}-event-history-${stamp}.json`; a.click(); URL.revokeObjectURL(url); return;
     }
-    const cols = ["ts","eventType","status","chain","asset","side","priceUsd","quantity","budgetUsd","grossUsd","costsUsd","netUsd","reason","txHash"];
+    const cols = ["ts","eventType","status","sessionId","slotId","chain","asset","side","priceUsd","quantity","budgetUsd","grossUsd","costsUsd","netUsd","reason","txHash"];
     const esc = (v) => `"${String(v ?? "").replaceAll('"','""')}"`;
     const lines = [cols.join(","), ...filtered.map((ev) => cols.map((c) => esc(ev?.[c] ?? "")).join(","))];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
@@ -3723,7 +3743,7 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
       <summary style={{ cursor: "pointer", padding: "9px 10px", fontWeight: 950, color: "#8bdcff", listStyle: "none" }}>{engine} Event History · {rows.length} saved</summary>
       <div style={{ display: "grid", gap: 7, padding: "0 10px 10px" }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-          {["ALL","ONCHAIN","OPEN","CLOSED","PROFIT","LOSS","ERROR"].map((x) => <button key={x} type="button" className="miniBtn" onClick={() => setFilter(x)} style={{ opacity: filter === x ? 1 : .65 }}>{x}</button>)}
+          {["ALL","ONCHAIN","OPEN","CLOSED","PROFIT","LOSS","ERROR"].map((x) => <button key={x} type="button" className="miniBtn" onClick={() => setFilter(x)} style={{ opacity: filter === x ? 1 : .65 }}>{x} ({rows.filter(ev => historyMatches(ev, x)).length})</button>)}
           <button type="button" className="miniBtn" onClick={() => setShowAll((v) => !v)}>{showAll ? "Show latest 10" : "Show Full History"}</button>
           <button type="button" className="miniBtn" onClick={() => exportFile("csv")}>Export CSV</button>
           <button type="button" className="miniBtn" onClick={() => exportFile("json")}>Export JSON</button>
@@ -3732,18 +3752,18 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
         {visible.length ? visible.map((ev, i) => {
           const ts = Number(ev?.ts || ev?.updatedTs || ev?.createdTs || 0);
           const status = String(ev?.status || ev?.eventType || ev?.action || "EVENT").toUpperCase();
-          const net = Number(ev?.netUsd ?? ev?.profitUsd ?? ev?.pnlUsd ?? 0);
+          const net = historyNet(ev);
           const whenMs = ts ? (ts < 1000000000000 ? ts * 1000 : ts) : 0;
           const when = whenMs && Number.isFinite(whenMs) && whenMs >= 946684800000 && whenMs <= Date.now() + 86400000
             ? new Date(whenMs).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
           const px = Number(ev?.priceUsd || ev?.price || ev?.fillPrice || 0);
           const hasAmount = Number(ev?.budgetUsd || ev?.amountUsd || 0) > 0;
-          const hasPnl = ev?.metricsVerified === true || (Number(ev?.grossUsd || 0) !== 0 || Number(ev?.costsUsd || 0) !== 0 || Number(ev?.netUsd || 0) !== 0);
+          const gross = historyNumber(ev.grossUsd, ev.gross_profit_usd), costs = historyNumber(ev.costsUsd, ev.fees_usd);
           const isConfirmed = ev?.onchainConfirmed === true;
           return <div key={ev?.eventKey || `${engine}-${ts}-${i}`} className="muted tiny" style={{ borderTop: "1px solid rgba(255,255,255,.06)", paddingTop: 6 }}>
             <div><b style={{ color: net > 0 ? "#86efac" : net < 0 ? "#ff8a8a" : "#8bdcff" }}>{when} · {ev?.asset || ev?.symbol || "ASSET"} · {status}</b></div>
             <div>{ev?.chain || "—"} · {ev?.side || ev?.action || "—"}{px > 0 ? ` · Entry/Exit ${fmtUsd(px)}` : " · Preis —"}{Number(ev?.quantity || 0) > 0 ? ` · Qty ${fmtQty(Number(ev.quantity))}` : ""}</div>
-            <div>Budget {hasAmount ? fmtUsd(Number(ev?.budgetUsd || ev?.amountUsd)) : "—"} · Gross {hasPnl ? fmtUsd(Number(ev?.grossUsd || 0)) : "—"} · Costs {hasPnl ? fmtUsd(Number(ev?.costsUsd || 0)) : "—"} · Net {hasPnl ? `${net >= 0 ? "+" : ""}${fmtUsd(net)}` : "—"}</div>
+            <div>Budget {hasAmount ? fmtUsd(Number(ev?.budgetUsd || ev?.amountUsd)) : "—"} · Gross {gross !== null ? fmtUsd(gross) : "—"} · Costs {costs !== null ? fmtUsd(costs) : "—"} · Net {net !== null ? `${net >= 0 ? "+" : ""}${fmtUsd(net)}` : "—"}</div>
             <div style={{ fontSize: 10, color: ev?.txHash ? "#a8e3ff" : "#ffd38a" }}>
               {ev?.txHash ? (isConfirmed ? "Blockchain receipt confirmed" : ev?.receiptStatus === "FAILED" ? "Blockchain receipt FAILED / reverted" : "TX recorded · blockchain receipt not independently checked") : "Session status only · no blockchain tx recorded"}
             </div>
@@ -16173,8 +16193,8 @@ useEffect(() => {
         priceUsd: Number(o?.fill_price || o?.filled_price || o?.price || 0),
         quantity: Number(o?.filled_qty || o?.quantity || o?.qty || 0),
         budgetUsd: Number(o?.amountUsd || o?.amount_usd || o?.reserved || o?.notional || 0),
-        grossUsd: Number(o?.grossUsd || o?.gross_profit_usd || 0), costsUsd: Number(o?.costsUsd || o?.fees_usd || o?.feeUsd || 0),
-        netUsd: Number(o?.netUsd || o?.profitUsd || o?.pnlUsd || o?.realized_pnl || 0),
+        grossUsd:historyNumber(o?.grossUsd, o?.gross_profit_usd), costsUsd:historyNumber(o?.costsUsd, o?.fees_usd, o?.feeUsd),
+        netUsd:historyNumber(o?.netUsd, o?.profitUsd, o?.pnlUsd, o?.realized_pnl),
         reason: o?.reason || o?.message || "", txHash: o?.txHash || o?.tx_hash || "",
       };
     });
@@ -16195,12 +16215,12 @@ useEffect(() => {
         if (!/^0x[0-9a-fA-F]{64}$/.test(String(slot?.txHash || slot?.tx_hash || meta?.txHash || meta?.tx_hash || ""))) return;
         events.push({
           eventKey:`TRADER:${s?.id || s?.session_id || si}:${slot?.id || slot?.slot_id || idx}:${status}`,
-          eventType:status,status,ts,
+          eventType:status,status,ts, sessionId:s?.id ?? s?.session_id ?? null, slotId:slot?.id ?? slot?.slot_id ?? idx,
           chain:slot?.chain || s?.chain || meta?.chain || '', asset:slot?.symbol || slot?.asset || s?.symbol || s?.asset || meta?.symbol || '',
           side:slot?.side || slot?.action || meta?.side || '', priceUsd:Number(slot?.exit_price_usd || slot?.entry_price_usd || slot?.paper_mark_price || meta?.paper_mark_price || 0),
           quantity:Number(slot?.quantity || slot?.qty || meta?.quantity || 0), budgetUsd:Number(slot?.amountUsd || slot?.reserved_capital_usd || s?.budgetUsd || s?.budget || 0),
-          grossUsd:Number(slot?.grossUsd || slot?.gross_profit_usd || meta?.grossUsd || 0), costsUsd:Number(slot?.costsUsd || slot?.fees_usd || meta?.costsUsd || 0),
-          netUsd:Number(slot?.netUsd || slot?.profitUsd || slot?.pnlUsd || meta?.netUsd || 0), reason:slot?.reason || meta?.reason || s?.reason || '', txHash:slot?.txHash || meta?.txHash || '',
+          grossUsd:historyNumber(slot?.grossUsd, slot?.gross_profit_usd, meta?.grossUsd), costsUsd:historyNumber(slot?.costsUsd, slot?.fees_usd, meta?.costsUsd),
+          netUsd:historyNumber(slot?.netUsd, slot?.profitUsd, slot?.pnlUsd, meta?.netUsd, slot?.net_usd, slot?.net_profit_usd, meta?.net_usd), reason:slot?.reason || meta?.reason || s?.reason || '', txHash:slot?.txHash || slot?.tx_hash || meta?.txHash || meta?.tx_hash || '',
         });
       });
     });
@@ -16221,18 +16241,18 @@ useEffect(() => {
         if (!/^0x[0-9a-fA-F]{64}$/.test(String(slot?.txHash || slot?.tx_hash || meta?.txHash || meta?.tx_hash || ""))) return;
         events.push({
           eventKey:`NKR:${s?.id || s?.session_id || si}:${slot?.id || slot?.slot_id || idx}:${status}`,
-          eventType:status,status,ts,
+          eventType:status,status,ts, sessionId:s?.id ?? s?.session_id ?? null, slotId:slot?.id ?? slot?.slot_id ?? idx,
           chain:slot?.chain || s?.chain || meta?.chain || '',
           asset:slot?.symbol || slot?.asset || s?.symbol || s?.asset || meta?.symbol || '',
           side:slot?.side || slot?.action || meta?.side || '',
           priceUsd:Number(slot?.exit_price_usd || slot?.entry_price_usd || slot?.paper_mark_price || meta?.paper_mark_price || 0),
           quantity:Number(slot?.quantity || slot?.qty || meta?.quantity || 0),
           budgetUsd:Number(slot?.amountUsd || slot?.reserved_capital_usd || s?.budgetUsd || s?.budget || 0),
-          grossUsd:Number(slot?.grossUsd || slot?.gross_profit_usd || meta?.grossUsd || 0),
-          costsUsd:Number(slot?.costsUsd || slot?.fees_usd || meta?.costsUsd || 0),
-          netUsd:Number(slot?.netUsd || slot?.profitUsd || slot?.pnlUsd || meta?.netUsd || 0),
+          grossUsd:historyNumber(slot?.grossUsd, slot?.gross_profit_usd, meta?.grossUsd),
+          costsUsd:historyNumber(slot?.costsUsd, slot?.fees_usd, meta?.costsUsd),
+          netUsd:historyNumber(slot?.netUsd, slot?.profitUsd, slot?.pnlUsd, meta?.netUsd, slot?.net_usd, slot?.net_profit_usd, meta?.net_usd),
           reason:slot?.reason || meta?.reason || s?.reason || '',
-          txHash:slot?.txHash || slot?.tx_hash || meta?.txHash || '',
+          txHash:slot?.txHash || slot?.tx_hash || meta?.txHash || meta?.tx_hash || '',
         });
       });
     });

@@ -99,7 +99,7 @@ jobs:
         run: npm ci --no-audit
       - name: Production build
         env:
-          VITE_PRIVY_APP_ID: cl123456789012345678901234
+          VITE_PRIVY_APP_ID: ${{ vars.VITE_PRIVY_TEST_APP_ID || 'cl1234567890123456789012345' }}
         run: npm run build
       - name: Check application imports against installed SDK
         run: |
@@ -144,6 +144,7 @@ jobs:
             const page=await browser.newPage({viewport:{width:1440,height:900}});
             const errors=[];
             page.on("pageerror",e=>errors.push(e.message));
+            page.on("console",m=>{if(m.type()==="error"&&m.text().includes("ErrorBoundary caught:"))errors.push(m.text());});
             // Never authenticate, sign, send funds or touch production APIs.
             await page.route("**/*",route=>{
               const u=new URL(route.request().url());
@@ -158,6 +159,7 @@ jobs:
             await page.screenshot({path:"browser-smoke.png",fullPage:true});
             assert.deepEqual(errors,[],"Uncaught browser errors");
             assert.ok(body.trim().length>0,"Blank page");
+            assert.ok(!/UI Crash|Cannot initialize the Privy provider/i.test(body),"React error boundary rendered");
           }finally{await browser.close();}
           JS
       - uses: actions/upload-artifact@v4

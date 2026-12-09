@@ -55,13 +55,10 @@ jobs:
           npm install --package-lock-only --ignore-scripts --no-audit
           cp package-lock.json best-lock.json
           cp package.json best-package.json
-          # Discard the no-improvement overrides. Preserve the best candidate.
-          # Inspect actual dependency ownership before replacing cryptographic or wallet libraries.
-          node -e 'const p=require("./package-lock.json").packages;for(const [k,v] of Object.entries(p)){const deps={...v.dependencies,...v.optionalDependencies};const targets=["zod","@coinbase/cdp-sdk","@reown/appkit-wallet","elliptic","alchemy-sdk","@walletconnect/ethereum-provider"];const d=Object.fromEntries(Object.entries(deps).filter(([n])=>targets.includes(n)));if(Object.keys(d).length)console.log(JSON.stringify({path:k,version:v.version,dependencies:d}));}'
-          npm view @reown/appkit-wallet version dependencies --json
-          npm view @coinbase/cdp-sdk version dependencies --json
-          npm view @walletconnect/ethereum-provider version dependencies --json
-          npm view elliptic version --json
+          # Test a coherent WalletConnect update and the compatible Coinbase SDK update, retaining the proven baseline.
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));p.dependencies["@walletconnect/ethereum-provider"]="2.26.1";Object.assign(p.overrides,{"@coinbase/cdp-sdk":"1.64.1"});fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
+          npm install --package-lock-only --ignore-scripts --no-audit
+          node -e 'const p=require("./package-lock.json").packages;for(const [k,v] of Object.entries(p))if(k.endsWith("/@coinbase/cdp-sdk")||k.endsWith("/@walletconnect/ethereum-provider")||k.endsWith("/zod"))console.log(k,v.version);'
           npm audit --json > audit-targeted.json || true
           npm audit --omit=dev --json > audit-production-targeted.json || true
           node -e 'for(const file of ["audit-targeted.json","audit-production-targeted.json"]){const a=require("./"+file);console.log(file,JSON.stringify(a.metadata||a.error));if(!a.vulnerabilities)process.exitCode=1;for(const [name,v] of Object.entries(a.vulnerabilities||{}))console.log(JSON.stringify({name,severity:v.severity,range:v.range,fix:v.fixAvailable,via:v.via.map(x=>typeof x==="string"?x:{name:x.name,range:x.range,url:x.url}),nodes:v.nodes}));}'

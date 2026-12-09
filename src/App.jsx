@@ -2553,10 +2553,16 @@ function compareIndexedLines(lines, bases) {
   }));
 }
 function compareIndexBases(history, view, timeframe) {
-  // Index 100 measures the selected visible window, not the preceding week.
-  return Object.fromEntries(Object.entries(view.series || {})
-    .filter(([,pts]) => pts.length && Number.isFinite(pts[0].v) && pts[0].v > 0)
-    .map(([sym,pts]) => [sym,pts[0].v]));
+  // Preserve historical offsets; the selected-period return is separate.
+  if (timeframe === "2Y") return Object.fromEntries(Object.entries(view.series || {})
+    .filter(([,pts]) => pts.length && pts[0].v > 0).map(([sym,pts]) => [sym,pts[0].v]));
+  return compareHistoricalBases(history, view.start - 7*COMPARE_DAY_MS);
+}
+function comparePeriodReturn(values, index) {
+  const first = (values || []).find(v => Number.isFinite(v) && v > 0);
+  const current = values?.[index];
+  return Number.isFinite(first) && Number.isFinite(current) && current > 0
+    ? (current / first - 1) * 100 : null;
 }
 function buildCompareDisplayChart(series, bases, timeframe) {
   const chart = buildUnifiedChart(series);
@@ -2714,7 +2720,11 @@ function SvgChart({ chart, height = 320, highlightedSyms = [], onHoverSym, index
   };
 
   const fmtHoverVal = (sym) => {
-    if (indexMode || performanceMode) return fmtDeltaPct(plotLines?.[sym]?.[hoverIdx]);
+    if (performanceMode) {
+      const pct = comparePeriodReturn(lines?.[sym], hoverIdx);
+      return pct == null ? "—" : fmtPct(pct);
+    }
+    if (indexMode) return fmtDeltaPct(plotLines?.[sym]?.[hoverIdx]);
     const v = lines?.[sym]?.[hoverIdx];
     if (v === null || v === undefined || !Number.isFinite(v)) return "—";
     return fmtUsd(v);
@@ -3005,7 +3015,7 @@ const tMin = x[0];
                 fontWeight: 800,
               }}
             >
-              <span>{sym}{Number.isFinite(plotLines?.[sym]?.[hoverIdx]) && chart?.lastObserved?.[sym] < x[hoverIdx] && (
+              <span>{sym}{performanceMode && <span className="muted" style={{fontSize:10, marginLeft:4}}>{timeframe}</span>}{Number.isFinite(plotLines?.[sym]?.[hoverIdx]) && chart?.lastObserved?.[sym] < x[hoverIdx] && (
                 <span className="muted" style={{fontSize:10, fontWeight:400, marginLeft:4}}
                   title={new Date(chart.lastObserved[sym]).toLocaleString()}>
                   {new Date(chart.lastObserved[sym]).toLocaleString(undefined,{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}
@@ -3015,9 +3025,9 @@ const tMin = x[0];
                 style={{
                   color: (indexMode || performanceMode)
                     ? (() => {
-                        const v = plotLines?.[sym]?.[hoverIdx];
+                        const v = performanceMode ? comparePeriodReturn(lines?.[sym], hoverIdx) : (plotLines?.[sym]?.[hoverIdx] ?? NaN) - 100;
                         if (!Number.isFinite(v)) return "rgba(232,242,240,.85)";
-                        return v - 100 >= 0 ? "var(--green)" : "var(--red)";
+                        return v >= 0 ? "var(--green)" : "var(--red)";
                       })()
                     : "rgba(232,242,240,.92)",
                 }}
@@ -3351,7 +3361,9 @@ function SmallSpark({ sym, chart, idx, indexMode, performanceMode = false, timef
     return ((lastv - first) / first) * 100;
   })();
 
-  const lastTxt = last == null ? "—" : (performanceMode ? fmtPct(last-100) : indexMode ? last.toFixed(1) : fmtUsd(last));
+  const periodLastIndex = arr.findLastIndex(v => Number.isFinite(v) && v > 0);
+  const periodReturn = comparePeriodReturn(arr, periodLastIndex);
+  const lastTxt = last == null ? "—" : (performanceMode ? (periodReturn == null ? "—" : fmtPct(periodReturn)) : indexMode ? last.toFixed(1) : fmtUsd(last));
 
   return (
     <button
@@ -25607,7 +25619,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   de={
                     <>
                       <p><b>Was ist das?</b> Compare vergleicht bis zu 20 Coins aus deiner Watchlist-Compare-Auswahl.</p>
-                      <p><b>Price</b> zeigt die echten Preiswerte. <b>Index 100</b> zeigt die prozentuale Entwicklung relativ zum ersten verfügbaren Kurs im gewählten Zeitraum (Start: 0 %).</p>
+                      <p><b>Price</b> zeigt die echten Preiswerte. <b>Index 100</b> zeigt die prozentuale Entwicklung relativ zum historischen Referenzkurs 7 Tage vor dem Zeitraum (bei 2Y erster verfügbarer Kurs). Die Achse zeigt den historischen Abstand; Tooltip und Kachelwert zeigen separat die Veränderung seit dem ersten verfügbaren Kurs im ausgewählten Zeitraum.</p>
                       <p><b>Overlay</b> zeigt alle gewählten Coins in einem gemeinsamen Chart. <b>Grid</b> zeigt pro Coin eine kleine Kachel.</p>
                       <p><b>First 10 / Next 10 / All</b> steuert, ob du die ersten 10, die zweiten 10 oder alle Compare-Coins sehen willst.</p>
                       <p><b>Grid-Detail:</b> Klick auf eine Kachel öffnet den großen Chart. Dort kannst du direkt zwischen Price und Index 100 umschalten.</p>
@@ -25646,7 +25658,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   en={
                     <>
                       <p><b>What is this?</b> Compare compares up to 20 coins from your Watchlist Compare selection.</p>
-                      <p><b>Price</b> shows real price values. <b>Index 100</b> shows percentage performance relative to the first available price within the selected window (starting at 0%).</p>
+                      <p><b>Price</b> shows real price values. <b>Index 100</b> shows percentage performance relative to the observed price seven days before the window (first available price for 2Y). The axis shows the historical offset; tooltip and tile values separately show the return since the first available price within the selected window.</p>
                       <p><b>Overlay</b> shows all selected coins in one shared chart. <b>Grid</b> shows a small tile for each coin.</p>
                       <p><b>First 10 / Next 10 / All</b> controls whether you see the first 10, the next 10, or all selected Compare coins.</p>
                       <p><b>Grid detail:</b> Click a tile to open the large chart. There you can switch directly between Price and Index 100.</p>

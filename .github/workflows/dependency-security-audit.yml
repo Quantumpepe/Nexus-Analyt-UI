@@ -131,11 +131,34 @@ jobs:
           JS
           npm audit --audit-level=low
           npm audit --omit=dev --audit-level=low
-      - name: Privy browser startup and regression smoke test
+      - name: Offline app startup with simulated Privy session (not real authentication)
         run: |
           npm install --no-save --package-lock=false @playwright/test
           npx playwright install --with-deps chromium
+          # Build a separate offline test bundle; preserve the actual production build.
+          mv dist dist-production
+          cp src/main.jsx /tmp/nexus-main-original.jsx
+          cp vite.config.js /tmp/nexus-vite-original.js
+          cat > src/privy-ci-mock.jsx <<'JS'
+          import React from "react";
+          const noop=async()=>{throw new Error("Wallet operations disabled in offline CI");};
+          export const PrivyProvider=({children})=><>{children}</>;
+          export const usePrivy=()=>({ready:true,authenticated:false,user:null,login:noop,logout:noop,getAccessToken:async()=>null});
+          export const useWallets=()=>({ready:true,wallets:[]});
+          export const useSigners=()=>({addSigners:noop,removeSigners:noop});
+          export const useSendTransaction=()=>({sendTransaction:noop});
+          JS
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          const p="vite.config.js";
+          let s=fs.readFileSync(p,"utf8");
+          if(!s.includes("plugins: [react()]"))throw Error("Missing Vite config anchor");
+          s=s.replace("plugins: [react()]","plugins: [react()], resolve: { alias: { '@privy-io/react-auth': new URL('./src/privy-ci-mock.jsx', import.meta.url).pathname } }");
+          fs.writeFileSync(p,s);
+          JS
+          VITE_PRIVY_APP_ID=offline-ci-only npm run build
           npm run preview -- --host 127.0.0.1 > /tmp/nexus-preview.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
           node --input-type=module <<'JS'
           import {chromium} from "@playwright/test";
           import assert from "node:assert/strict";
@@ -160,8 +183,15 @@ jobs:
             assert.deepEqual(errors,[],"Uncaught browser errors");
             assert.ok(body.trim().length>0,"Blank page");
             assert.ok(!/UI Crash|Cannot initialize the Privy provider/i.test(body),"React error boundary rendered");
+            assert.ok(/Nexus|connect|login|sign in/i.test(body),"Expected application UI missing");
           }finally{await browser.close();}
           JS
+      - name: Restore unmodified production configuration
+        if: always()
+        run: |
+          if test -f /tmp/nexus-vite-original.js; then cp /tmp/nexus-vite-original.js vite.config.js; fi
+          rm -f src/privy-ci-mock.jsx
+          if test -d dist-production; then rm -rf dist; mv dist-production dist; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -657,7 +657,7 @@ import * as JsxRuntime from "react/jsx-runtime";
 
 import { usePrivy, useWallets, useSigners, useSendTransaction } from "@privy-io/react-auth";
 
-import { Alchemy, Network, Utils } from "alchemy-sdk";
+import { parseEther, formatEther, formatUnits, toQuantity } from "ethers";
 
 import "./App.css";
 
@@ -6270,7 +6270,7 @@ const [wsChainKey, setWsChainKey] = useState(() => {
         throw e;
       }
 
-      const valueHex = Utils.hexValue(Utils.parseEther(amt));
+      const valueHex = toQuantity(parseEther(amt));
       const txHash = await provider.request({
         method: "eth_sendTransaction",
         params: [{ from: wallet, to: String(sendTo).trim(), value: valueHex, data: "0x" }],
@@ -6336,7 +6336,7 @@ const [wsChainKey, setWsChainKey] = useState(() => {
         throw new Error(`Wrong network. Please switch your wallet to ${chainKey} (chainId ${wantHex}).`);
       }
 
-      const valueHex = Utils.hexValue(Utils.parseEther(amt));
+      const valueHex = toQuantity(parseEther(amt));
 
       // Try calling deposit() (WETH-style). If vault only has receive(), fallback to empty data.
       const trySend = async (data) => {
@@ -6396,7 +6396,7 @@ const [wsChainKey, setWsChainKey] = useState(() => {
         (contracts?.chains?.[String(chainKey).toLowerCase()]?.vault || "").trim();
       if (!_isAddr(vaultAddr)) throw new Error("Vault address not available for this chain.");
 
-      const wei = Utils.parseEther(amt);
+      const wei = parseEther(amt);
       const data = "0x2e1a7d4d" + _encodeUint256(wei); // withdraw(uint256)
 
       setTxBusy(true);
@@ -6717,11 +6717,11 @@ const refreshProfitPayoutSettings = async () => {
 
       setVaultState({
         polBalanceWei: polWei,
-        polBalance: Number(Utils.formatEther(polWei)),
+        polBalance: Number(formatEther(polWei)),
         inCycle: _hexToBool(inCycleHex),
         heldToken: _hexToAddress(heldTokHex),
         heldTokenBalWei: heldWei,
-        heldTokenBal: Number(Utils.formatUnits(heldWei, 18)),
+        heldTokenBal: Number(formatUnits(heldWei, 18)),
         operatorEnabled,
       });
       vaultStateFetchRef.current = { key: cacheKey, ts: Date.now(), inflight: false };
@@ -8857,8 +8857,8 @@ const walletUniqueTxCount = useMemo(() => new Set(walletAllTransactions.map((tx)
     try {
       const contract = String(addTokenContract || "").trim();
       if (contract && /^0x[a-fA-F0-9]{40}$/.test(contract)) {
-        if (!alchemyClients?.[chain]) throw new Error("Network not ready.");
-        const md = await alchemyClients[chain].core.getTokenMetadata(contract);
+        if (!ALCHEMY_RPC[chain]) throw new Error("Network not ready.");
+        const md = await alchemyRpc(chain, "alchemy_getTokenMetadata", [contract]);
         const token = {
           address: String(contract).toLowerCase(),
           symbol: String(md?.symbol || "").toUpperCase(),
@@ -8999,20 +8999,6 @@ const walletUniqueTxCount = useMemo(() => new Set(walletAllTransactions.map((tx)
     }
   };
 
-  const alchemyClients = useMemo(() => {
-    if (!ALCHEMY_KEY) return null;
-    // alchemy-sdk uses the API key directly; no manual RPC fetch needed.
-    const clients = {
-      ETH: new Alchemy({ apiKey: ALCHEMY_KEY, network: Network.ETH_MAINNET }),
-      POL: new Alchemy({ apiKey: ALCHEMY_KEY, network: Network.MATIC_MAINNET }),
-    };
-    // Some older alchemy-sdk versions may not include BNB_MAINNET.
-    if (Network?.BNB_MAINNET) {
-      clients.BNB = new Alchemy({ apiKey: ALCHEMY_KEY, network: Network.BNB_MAINNET });
-    }
-    return clients;
-  }, [ALCHEMY_KEY]);
-
   const fetchBackendNativeBalances = async (address, chains) => {
     try {
       const q = new URLSearchParams({
@@ -9138,7 +9124,7 @@ const walletUniqueTxCount = useMemo(() => new Set(walletAllTransactions.map((tx)
             // currently selected Privy chain and therefore cannot copy ETH to BNB/POL.
             try {
               const rawBal = await alchemyRpc(c, "eth_getBalance", [address, "latest"]);
-              const rpcNum = Number(Utils.formatEther(hexToBigInt(rawBal || "0x0")));
+              const rpcNum = Number(formatEther(hexToBigInt(rawBal || "0x0")));
               if (Number.isFinite(rpcNum)) nativeStr = String(rpcNum);
             } catch (_) {}
 

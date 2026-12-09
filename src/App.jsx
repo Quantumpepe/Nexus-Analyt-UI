@@ -3032,7 +3032,13 @@ const tMin = x[0];
                     : "rgba(232,242,240,.92)",
                 }}
               >
-                {fmtHoverVal(sym)}
+                {performanceMode && !periodAxis ? (
+                  <span style={{display:"flex", flexDirection:"column", alignItems:"flex-end", gap:2}}>
+                    <span style={{color:"rgba(232,242,240,.95)"}}>Index {Number.isFinite(plotLines?.[sym]?.[hoverIdx]) ? plotLines[sym][hoverIdx].toFixed(2) : "—"}</span>
+                    <span style={{fontSize:11,color:"rgba(232,242,240,.75)"}}>Ref. {fmtDeltaPct(plotLines?.[sym]?.[hoverIdx])}</span>
+                    <span style={{fontSize:11}}>{timeframe} {fmtHoverVal(sym)}</span>
+                  </span>
+                ) : fmtHoverVal(sym)}
               </span>
             </div>
           ))}
@@ -25619,7 +25625,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   de={
                     <>
                       <p><b>Was ist das?</b> Compare vergleicht bis zu 20 Coins aus deiner Watchlist-Compare-Auswahl.</p>
-                      <p><b>Price</b> zeigt die echten Preiswerte. <b>Index 100</b> zeigt die prozentuale Entwicklung relativ zum historischen Referenzkurs 7 Tage vor dem Zeitraum (bei 2Y erster verfügbarer Kurs). Im Overlay zeigt die Achse historische Indexpunkte (keine Prozentwerte); Tooltip, Kachelwert und Einzelchart zeigen die Veränderung seit dem ersten verfügbaren Kurs im ausgewählten Zeitraum.</p>
+                      <p><b>Price</b> zeigt die echten Preiswerte. <b>Index 100</b> zeigt die prozentuale Entwicklung relativ zum historischen Referenzkurs 7 Tage vor dem Zeitraum (bei 2Y erster verfügbarer Kurs). Im Overlay zeigt die Achse historische Indexpunkte. Der Tooltip zeigt Index, historische Abweichung vom Referenzkurs und separat die Veränderung im gewählten Zeitraum. Kachelwert und Einzelchart zeigen weiterhin die Veränderung seit dem ersten verfügbaren Kurs im ausgewählten Zeitraum.</p>
                       <p><b>Overlay</b> zeigt alle gewählten Coins in einem gemeinsamen Chart. <b>Grid</b> zeigt pro Coin eine kleine Kachel.</p>
                       <p><b>First 10 / Next 10 / All</b> steuert, ob du die ersten 10, die zweiten 10 oder alle Compare-Coins sehen willst.</p>
                       <p><b>Grid-Detail:</b> Klick auf eine Kachel öffnet den großen Chart. Dort kannst du direkt zwischen Price und Index 100 umschalten.</p>
@@ -25658,7 +25664,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   en={
                     <>
                       <p><b>What is this?</b> Compare compares up to 20 coins from your Watchlist Compare selection.</p>
-                      <p><b>Price</b> shows real price values. <b>Index 100</b> shows percentage performance relative to the observed price seven days before the window (first available price for 2Y). The overlay axis shows historical index points (not percentages); tooltip, tile value and individual chart show the return since the first available price within the selected window.</p>
+                      <p><b>Price</b> shows real price values. <b>Index 100</b> shows percentage performance relative to the observed price seven days before the window (first available price for 2Y). The overlay axis shows historical index points. Its tooltip shows the index, deviation from the historical reference and the selected-period return separately. Tile values and individual charts continue to show the return since the first available price within the selected window.</p>
                       <p><b>Overlay</b> shows all selected coins in one shared chart. <b>Grid</b> shows a small tile for each coin.</p>
                       <p><b>First 10 / Next 10 / All</b> controls whether you see the first 10, the next 10, or all selected Compare coins.</p>
                       <p><b>Grid detail:</b> Click a tile to open the large chart. There you can switch directly between Price and Index 100.</p>

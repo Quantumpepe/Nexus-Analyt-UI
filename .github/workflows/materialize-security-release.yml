@@ -1,0 +1,61 @@
+name: Materialize verified security release
+on:
+  push:
+    branches: [security-audit-2026-12-09]
+    paths: ['.github/workflows/materialize-security-release.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: security-release-2026-12-09
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify baseline and recover exact tested files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch origin a35c6a5c0a9361ea83656b10ab4520d6906aa143
+          for p in package.json package-lock.json src/App.jsx; do
+            git show a35c6a5c0a9361ea83656b10ab4520d6906aa143:"$p" | cmp - "$p"
+          done
+          gh run download 48393357129 --repo Quantumpepe/Nexus-Analyt-UI --name npm-audit-reports --dir "$RUNNER_TEMP/nexus-verified"
+          cd "$RUNNER_TEMP/nexus-verified"
+          sha256sum -c <<'HASHES'
+          a99086f3d84c0e9ed119ea95887e0fa0a6b371085d19d824e90ae5e08baad2f1  package.json
+          4f244d6a2615aefdc8ef913d1f9171d4a038c9eb429627ba46c71aa3ba588e19  package-lock.json
+          38361aec26af423b3b507b2573d9e92fdd642237a3c87b7aad2ed8bdeb718030  src/App.jsx
+          HASHES
+          cd "$GITHUB_WORKSPACE"
+          cp "$RUNNER_TEMP/nexus-verified/package.json" package.json
+          cp "$RUNNER_TEMP/nexus-verified/package-lock.json" package-lock.json
+          cp "$RUNNER_TEMP/nexus-verified/src/App.jsx" src/App.jsx
+      - name: Validate exact release
+        env:
+          VITE_PRIVY_APP_ID: offline-build-only
+        run: |
+          npm ci --no-audit
+          npm audit --audit-level=low
+          npm audit --omit=dev --audit-level=low
+          npm run build
+          node --input-type=module -e 'import assert from "node:assert/strict";import {parseEther,toQuantity,formatEther,formatUnits} from "ethers";assert.equal(toQuantity(parseEther("1.000000000000000001")),"0xde0b6b3a7640001");assert.equal(formatEther(1n),"0.000000000000000001");assert.equal(formatUnits(1234567n,6),"1.234567");'
+      - name: Commit only tested release files
+        run: |
+          sha256sum -c <<'HASHES'
+          a99086f3d84c0e9ed119ea95887e0fa0a6b371085d19d824e90ae5e08baad2f1  package.json
+          4f244d6a2615aefdc8ef913d1f9171d4a038c9eb429627ba46c71aa3ba588e19  package-lock.json
+          38361aec26af423b3b507b2573d9e92fdd642237a3c87b7aad2ed8bdeb718030  src/App.jsx
+          HASHES
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- package.json package-lock.json src/App.jsx
+          git diff --cached --stat
+          git commit -m "Apply verified zero-advisory security candidate from run 48393357129"
+          git push origin HEAD:refs/heads/security-release-2026-12-09

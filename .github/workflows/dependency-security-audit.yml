@@ -48,8 +48,10 @@ jobs:
           npm install --package-lock-only --ignore-scripts --no-audit
           cp package-lock.json pwa-lock.json
           cp package.json pwa-package.json
-          # Evaluate supported security candidate for WalletConnect independently; never deploy from this branch.
-          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));p.dependencies["@walletconnect/ethereum-provider"]="2.19.4";fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
+          # Keep the 33-finding baseline. Evaluate remaining build-tool fixes as a group.
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));Object.assign(p.overrides,{"workbox-build":{"glob":"^14.0.6"},"glob@^14":{"minimatch":"^11.0.8"}});fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
+          npm view glob@14.0.6 version engines --json
+          npm view minimatch@11.0.8 version engines --json
           npm install --package-lock-only --ignore-scripts --no-audit
           npm audit --json > audit-targeted.json || true
           npm audit --omit=dev --json > audit-production-targeted.json || true

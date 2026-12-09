@@ -59,6 +59,32 @@ jobs:
           node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));p.dependencies["@walletconnect/ethereum-provider"]="2.26.1";Object.assign(p.overrides,{"@coinbase/cdp-sdk":"1.64.1"});fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
           npm install --package-lock-only --ignore-scripts --no-audit
           node -e 'const p=require("./package-lock.json").packages;for(const [k,v] of Object.entries(p))if(k.endsWith("/@coinbase/cdp-sdk")||k.endsWith("/@walletconnect/ethereum-provider")||k.endsWith("/zod"))console.log(k,v.version);'
+          cp package-lock.json sdk28-lock.json
+          cp package.json sdk28-package.json
+          # Candidate: remove the legacy ethers-v5 dependency tree by using ethers v6 units and existing Alchemy RPC.
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          const p=JSON.parse(fs.readFileSync("package.json","utf8"));
+          delete p.dependencies["alchemy-sdk"];
+          p.dependencies.ethers="^6.16.0";
+          fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");
+          let s=fs.readFileSync("src/App.jsx","utf8");
+          const eol=s.includes("\r\n")?"\r\n":"\n";
+          const replace=(a,b)=>{a=a.replaceAll("\n",eol);b=b.replaceAll("\n",eol);if(!s.includes(a))throw Error("Missing source anchor: "+a);s=s.replaceAll(a,b);};
+          replace('import { Alchemy, Network, Utils } from "alchemy-sdk";','import { parseEther, formatEther, formatUnits, toQuantity } from "ethers";');
+          replace('Utils.hexValue(Utils.parseEther(amt))','toQuantity(parseEther(amt))');
+          replace('Utils.parseEther(amt)','parseEther(amt)');
+          replace('Utils.formatEther(','formatEther(');
+          replace('Utils.formatUnits(','formatUnits(');
+          replace('if (!alchemyClients?.[chain]) throw new Error("Network not ready.");\n        const md = await alchemyClients[chain].core.getTokenMetadata(contract);','if (!ALCHEMY_RPC[chain]) throw new Error("Network not ready.");\n        const md = await alchemyRpc(chain, "alchemy_getTokenMetadata", [contract]);');
+          const start=s.indexOf("  const alchemyClients = useMemo(() => {");
+          const end=s.indexOf("  const fetchBackendNativeBalances",start);
+          if(start<0||end<0)throw Error("Missing Alchemy client block");
+          s=s.slice(0,start)+s.slice(end);
+          if(/\b(?:Utils\.|alchemyClients|new Alchemy\()/.test(s))throw Error("Remaining legacy references");
+          fs.writeFileSync("src/App.jsx",s);
+          JS
+          npm install --package-lock-only --ignore-scripts --no-audit
           npm audit --json > audit-targeted.json || true
           npm audit --omit=dev --json > audit-production-targeted.json || true
           node -e 'for(const file of ["audit-targeted.json","audit-production-targeted.json"]){const a=require("./"+file);console.log(file,JSON.stringify(a.metadata||a.error));if(!a.vulnerabilities)process.exitCode=1;for(const [name,v] of Object.entries(a.vulnerabilities||{}))console.log(JSON.stringify({name,severity:v.severity,range:v.range,fix:v.fixAvailable,via:v.via.map(x=>typeof x==="string"?x:{name:x.name,range:x.range,url:x.url}),nodes:v.nodes}));}'
@@ -68,7 +94,8 @@ jobs:
         run: npm run build
       - name: Check application imports against installed SDK
         run: |
-          npm ls @privy-io/react-auth @walletconnect/ethereum-provider alchemy-sdk --depth=0
+          npm ls @privy-io/react-auth @walletconnect/ethereum-provider ethers --depth=0
+          node --input-type=module -e 'import assert from "node:assert/strict";import {parseEther,formatEther,formatUnits,toQuantity} from "ethers";assert.equal(toQuantity(parseEther("1.000000000000000001")),"0xde0b6b3a7640001");assert.equal(parseEther("0.000000000000000001"),1n);assert.equal(formatEther(1000000000000000001n),"1.000000000000000001");assert.equal(formatUnits(1234567n,6),"1.234567");assert.throws(()=>parseEther("1e3"));assert.throws(()=>parseEther("0.0000000000000000001"));console.log("Unit conversion assertions passed");'
           git diff -- package.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -88,3 +115,6 @@ jobs:
             pwa-package.json
             best-lock.json
             best-package.json
+            sdk28-lock.json
+            sdk28-package.json
+            src/App.jsx

@@ -98,6 +98,8 @@ jobs:
       - name: Clean installation
         run: npm ci --no-audit
       - name: Production build
+        env:
+          VITE_PRIVY_APP_ID: cl123456789012345678901234
         run: npm run build
       - name: Check application imports against installed SDK
         run: |
@@ -152,9 +154,10 @@ jobs:
             assert.equal(await page.locator("#root").count(),1);
             const body=await page.locator("body").innerText();
             console.log("Offline browser body:",body.slice(0,500));
-            assert.ok(body.trim().length>0,"Blank page");
-            assert.deepEqual(errors,[],"Uncaught browser errors");
+            console.log("Browser errors:",JSON.stringify(errors));
             await page.screenshot({path:"browser-smoke.png",fullPage:true});
+            assert.deepEqual(errors,[],"Uncaught browser errors");
+            assert.ok(body.trim().length>0,"Blank page");
           }finally{await browser.close();}
           JS
       - uses: actions/upload-artifact@v4

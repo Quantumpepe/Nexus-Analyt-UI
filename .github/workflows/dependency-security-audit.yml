@@ -18,6 +18,14 @@ jobs:
           npm audit --json > audit-all.json || true
           npm audit --omit=dev --json > audit-production.json || true
           node -e 'for (const file of ["audit-all.json","audit-production.json"]) { const a=require("./"+file); console.log(file,JSON.stringify(a.metadata||a.error)); if(!a.vulnerabilities) process.exitCode=1; for(const [name,v] of Object.entries(a.vulnerabilities||{})) console.log(JSON.stringify({name,severity:v.severity,range:v.range,via:v.via,fixAvailable:v.fixAvailable,nodes:v.nodes})); }'
+      - name: Synchronize lockfile and apply compatible security fixes
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit
+          npm audit fix --package-lock-only --ignore-scripts || true
+          git diff --stat
+          npm audit --json > audit-after.json || true
+          npm audit --omit=dev --json > audit-production-after.json || true
+          node -e 'for(const file of ["audit-after.json","audit-production-after.json"]){const a=require("./"+file);console.log(file,JSON.stringify(a.metadata||a.error));if(!a.vulnerabilities)process.exitCode=1;}'
       - name: Clean installation
         run: npm ci --no-audit
       - name: Production build
@@ -26,4 +34,7 @@ jobs:
         if: always()
         with:
           name: npm-audit-reports
-          path: audit-*.json
+          path: |
+            audit-*.json
+            package-lock.json
+            package.json

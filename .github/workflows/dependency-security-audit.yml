@@ -104,6 +104,31 @@ jobs:
           npm ls @privy-io/react-auth @walletconnect/ethereum-provider ethers --depth=0
           node --input-type=module -e 'import assert from "node:assert/strict";import {parseEther,formatEther,formatUnits,toQuantity} from "ethers";assert.equal(toQuantity(parseEther("1.000000000000000001")),"0xde0b6b3a7640001");assert.equal(parseEther("0.000000000000000001"),1n);assert.equal(formatEther(1000000000000000001n),"1.000000000000000001");assert.equal(formatUnits(1234567n,6),"1.234567");assert.throws(()=>parseEther("1e3"));assert.throws(()=>parseEther("0.0000000000000000001"));console.log("Unit conversion assertions passed");'
           git diff -- package.json
+      - name: Wallet SDK runtime and validation smoke tests
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { createRequire } from "node:module";
+          import { parseEther, toQuantity, formatEther, AbiCoder } from "ethers";
+          const require=createRequire(import.meta.url);
+          const {z}=createRequire(require.resolve("@reown/appkit-wallet"))("zod");
+          assert.equal(z.object({address:z.string().regex(/^0x[0-9a-fA-F]{40}$/),chainId:z.number().int().positive()}).safeParse({address:"0x"+"a".repeat(40),chainId:137}).success,true);
+          assert.equal(z.object({chainId:z.number().int().positive()}).safeParse({chainId:-1}).success,false);
+          const wc=await import("@walletconnect/ethereum-provider");
+          assert.equal(typeof wc.EthereumProvider?.init,"function");
+          for(const chainId of [1,56,137]){
+            const amount=parseEther("0.123456789012345678");
+            assert.equal(formatEther(amount),"0.123456789012345678");
+            assert.equal(BigInt(toQuantity(amount)),amount);
+            const data="0x2e1a7d4d"+AbiCoder.defaultAbiCoder().encode(["uint256"],[amount]).slice(2);
+            assert.equal(data.length,74);
+            assert.equal(BigInt(data.slice(10).replace(/^/,"0x")),amount);
+            assert.ok(chainId>0);
+          }
+          console.log("Offline wallet smoke assertions passed");
+          JS
+          npm audit --audit-level=low
+          npm audit --omit=dev --audit-level=low
       - uses: actions/upload-artifact@v4
         if: always()
         with:

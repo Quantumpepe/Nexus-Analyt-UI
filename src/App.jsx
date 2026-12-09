@@ -6069,7 +6069,7 @@ const [wsChainKey, setWsChainKey] = useState(() => {
   // The payout dialog owns its network selection; Grid hydration must not change it.
   useEffect(() => {
     if (!withdrawSendOpen) return;
-    setWithdrawNetwork(normalizeWalletChainKey(balActiveChain || DEFAULT_CHAIN));
+    setWithdrawNetwork(["ETH", "BNB", "POL"].includes(normalizeWalletChainKey(balActiveChain || DEFAULT_CHAIN)) ? normalizeWalletChainKey(balActiveChain || DEFAULT_CHAIN) : "ETH");
     setCoreWithdrawQuote(null);
     setCoreWithdrawAmount("");
     setTxMsg("");
@@ -25269,11 +25269,12 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   </div>
                   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(65px,1fr))",gap:6}}>
                     {PRIMARY_EVM_CHAINS.map(chain => {
-                      const selected = chain === withdrawNetwork;
+                      const coming = !["ETH", "BNB", "POL"].includes(chain);
+                      const selected = !coming && chain === withdrawNetwork;
                       return <button key={chain} type="button" className={selected?"btn":"btnGhost"} aria-pressed={selected}
-                        disabled={coreWithdrawQuoteBusy || coreWithdrawExecuteBusy || profitPayoutBusy || coreDepositBusy || txBusy}
+                        disabled={coming || coreWithdrawQuoteBusy || coreWithdrawExecuteBusy || profitPayoutBusy || coreDepositBusy || txBusy}
                         onClick={() => {
-                          if(selected) return;
+                          if(selected || coming) return;
                           ++withdrawVaultReadSeq.current;
                           setWithdrawVaultSnapshot(null);
                           setCoreWithdrawQuote(null);
@@ -25281,7 +25282,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                           setCoreWithdrawAsset(nativeSymbolForChain(chain));
                           setTxMsg("");
                           setWithdrawNetwork(chain);
-                        }} style={{minWidth:0,height:36,fontSize:12,fontWeight:850}}>{chain}</button>;
+                        }} style={{minWidth:0,height:36,fontSize:12,fontWeight:850,opacity:coming?.55:1}}><div>{chain}</div>{coming && <div style={{fontSize:9,marginTop:2}}>COMING</div>}</button>;
                     })}
                   </div>
                 </div>

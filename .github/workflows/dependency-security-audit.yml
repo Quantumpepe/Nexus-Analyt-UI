@@ -31,7 +31,9 @@ jobs:
           cp package-lock.json baseline-lock.json
           cp package.json baseline-package.json
           node -e 'const a=require("./audit-after.json"); for(const [name,v] of Object.entries(a.vulnerabilities)) console.log(JSON.stringify({name,severity:v.severity,range:v.range,fix:v.fixAvailable,via:v.via.map(x=>typeof x==="string"?x:{name:x.name,range:x.range,url:x.url}),nodes:v.nodes}));'
-          npm update --package-lock-only --ignore-scripts --no-audit
+          # Keep the previously successful dependency graph; patch only WebSocket versions within their existing major.
+          npm pkg set 'overrides.ws@^8=^8.23.0' 'overrides.ws@^7=^7.5.14'
+          npm install --package-lock-only --ignore-scripts --no-audit
           npm audit --json > audit-targeted.json || true
           npm audit --omit=dev --json > audit-production-targeted.json || true
           node -e 'for(const file of ["audit-targeted.json","audit-production-targeted.json"]){const a=require("./"+file);console.log(file,JSON.stringify(a.metadata||a.error));if(!a.vulnerabilities)process.exitCode=1;for(const [name,v] of Object.entries(a.vulnerabilities||{}))console.log(JSON.stringify({name,severity:v.severity,range:v.range,fix:v.fixAvailable,via:v.via.map(x=>typeof x==="string"?x:{name:x.name,range:x.range,url:x.url}),nodes:v.nodes}));}'

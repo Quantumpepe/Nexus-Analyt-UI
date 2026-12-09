@@ -41,6 +41,11 @@ jobs:
           npm view @privy-io/react-auth@3.53.0 peerDependencies peerDependenciesMeta --json
           npm install --package-lock-only --ignore-scripts --no-audit
           node -e 'const p=require("./package-lock.json").packages["node_modules/@privy-io/react-auth"]; console.log("Privy candidate",p.version,p.peerDependencies,p.peerDependenciesMeta)'
+          cp package-lock.json privy-lock.json
+          cp package.json privy-package.json
+          # Test build-tool remediation independently from wallet code.
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));p.devDependencies["vite-plugin-pwa"]="1.1.0";fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
+          npm install --package-lock-only --ignore-scripts --no-audit
           npm audit --json > audit-targeted.json || true
           npm audit --omit=dev --json > audit-production-targeted.json || true
           node -e 'for(const file of ["audit-targeted.json","audit-production-targeted.json"]){const a=require("./"+file);console.log(file,JSON.stringify(a.metadata||a.error));if(!a.vulnerabilities)process.exitCode=1;for(const [name,v] of Object.entries(a.vulnerabilities||{}))console.log(JSON.stringify({name,severity:v.severity,range:v.range,fix:v.fixAvailable,via:v.via.map(x=>typeof x==="string"?x:{name:x.name,range:x.range,url:x.url}),nodes:v.nodes}));}'
@@ -64,3 +69,5 @@ jobs:
             baseline-package.json
             websocket-lock.json
             websocket-package.json
+            privy-lock.json
+            privy-package.json

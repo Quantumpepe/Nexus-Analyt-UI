@@ -2849,6 +2849,9 @@ const tMin = xStart;
     // Otherwise it will disappear on narrower rendered charts when moving right.
     const tooltipGap = 16;
     const chartPad = 12;
+    const compactHover = hoverSyms.length > 5;
+    const compactColumns = chartCssColumns(hoverPos.chartW || w, hoverSyms.length);
+    function chartCssColumns(width, count) { return Math.min(Math.ceil(count / 5), Math.max(2, Math.floor((width - 24) / 145))); }
     const chartCssW = hoverPos.chartW || w;
     const chartCssH = hoverPos.chartH || h;
 
@@ -2995,7 +2998,8 @@ const tMin = xStart;
             border: "1px solid rgba(255,255,255,0.08)",
             borderRadius: 14,
             padding: "8px 10px",
-            minWidth: 190,
+            minWidth: compactHover ? 0 : 190,
+            maxWidth: compactHover ? Math.max(0, chartCssW - 24) : undefined,
             boxShadow: "0 18px 50px rgba(0,0,0,.45)",
             zIndex: 3,
             pointerEvents: "none",
@@ -3005,7 +3009,19 @@ const tMin = xStart;
             {hoverDate(x[hoverIdx])}
           </div>
 
-          {hoverSyms.map((sym) => (
+          {compactHover ? (
+            <div style={{display:"grid",gridTemplateColumns:`repeat(${compactColumns}, minmax(0, 1fr))`,columnGap:12,rowGap:4,fontSize:11,lineHeight:1.2}}>
+              {hoverSyms.map(sym => {
+                const val = plotLines?.[sym]?.[hoverIdx];
+                const pct = performanceMode ? comparePeriodReturn(lines?.[sym], hoverIdx) : indexMode ? val - 100 : null;
+                const color = Number.isFinite(pct) ? (pct >= 0 ? "var(--green)" : "var(--red)") : "rgba(232,242,240,.85)";
+                return <div key={sym} style={{minWidth:0,whiteSpace:"nowrap"}}>
+                  <div style={{display:"flex",justifyContent:"space-between",gap:5,fontWeight:800}}><span>{sym}</span><span style={{color}}>{fmtHoverVal(sym)}</span></div>
+                  {performanceMode && !periodAxis && <div style={{fontSize:10,color:"rgba(232,242,240,.75)"}}>Idx {Number.isFinite(val)?val.toFixed(2):"—"} · Ref. {fmtDeltaPct(val)}</div>}
+                </div>;
+              })}
+            </div>
+          ) : hoverSyms.map((sym) => (
             <div
               key={sym}
               style={{
@@ -3053,7 +3069,7 @@ const tMin = xStart;
         const top = Math.max(3, Math.min(chartCssH - 24, pointY - 12));
         return (
           <div aria-hidden="true" data-nexus-chart-ticker={hoverTicker.sym}
-            style={{position:"absolute", left, top, zIndex:8, pointerEvents:"none",
+            style={{position:"absolute", left, top, zIndex:compactHover ? 2 : 8, pointerEvents:"none",
               width:chipWidth, height:24, display:"flex", alignItems:"center", justifyContent:"center",
               background:"#061a18", color:hoverTicker.color,
               border:`2px solid ${hoverTicker.color}`, borderRadius:6,

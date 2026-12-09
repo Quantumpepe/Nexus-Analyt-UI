@@ -6043,6 +6043,11 @@ const [wsChainKey, setWsChainKey] = useState(() => {
     });
   }, [wallet, setWalletTransactionsStore]);
 
+  const [withdrawNetwork, setWithdrawNetwork] = useState(() => normalizeWalletChainKey(balActiveChain || DEFAULT_CHAIN));
+  const [withdrawVaultSnapshot, setWithdrawVaultSnapshot] = useState(null);
+  const withdrawVaultReadSeq = useRef(0);
+  const withdrawVaultOnchain = withdrawVaultSnapshot?.chain === withdrawNetwork && withdrawVaultSnapshot?.wallet === String(wallet || "").toLowerCase() ? withdrawVaultSnapshot.state : null;
+  const withdrawVaultLoading = !withdrawVaultOnchain;
   const [coreWithdrawSource, setCoreWithdrawSource] = useState("BASE_CAPITAL");
   const [coreWithdrawAsset, setCoreWithdrawAsset] = useState("ETH");
   const [coreWithdrawAmount, setCoreWithdrawAmount] = useState("");
@@ -6061,12 +6066,16 @@ const [wsChainKey, setWsChainKey] = useState(() => {
     heldTokenBal: null,
     operatorEnabled: false,
   });
-  // Sync Withdraw&Send chain with Wallet chain selection
+  // The payout dialog owns its network selection; Grid hydration must not change it.
   useEffect(() => {
     if (!withdrawSendOpen) return;
-    if (!balActiveChain) return;
-    setWsChainKey((prev) => (prev === balActiveChain ? prev : balActiveChain));
-  }, [balActiveChain, withdrawSendOpen]);
+    setWithdrawNetwork(normalizeWalletChainKey(balActiveChain || DEFAULT_CHAIN));
+    setCoreWithdrawQuote(null);
+    setCoreWithdrawAmount("");
+    setTxMsg("");
+    // Only initialize on open; never follow background changes to the wallet network.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [withdrawSendOpen, wallet]);
 
 // Withdraw & Send info tooltip
   useEffect(() => {
@@ -6490,7 +6499,7 @@ const refreshProfitPayoutSettings = async () => {
 
   const _selectedWithdrawState = () => {
     const symbol = String(coreWithdrawAsset || "").toUpperCase();
-    const tokenState = coreVaultOnchain?.tokens?.[symbol] || {};
+    const tokenState = withdrawVaultOnchain?.tokens?.[symbol] || {};
     const account = tokenState?.account || {};
     const source = String(coreWithdrawSource || "BASE_CAPITAL").toUpperCase();
     const available = source === "BASE_CAPITAL"
@@ -6507,11 +6516,12 @@ const refreshProfitPayoutSettings = async () => {
       setTxMsg("");
       setCoreWithdrawQuote(null);
       if (!wallet) throw new Error("Wallet not connected.");
+      if (!withdrawVaultOnchain?.connected || withdrawVaultLoading) throw new Error("Selected network balance is not confirmed.");
       const selected = _selectedWithdrawState();
       const amount = Number(String(coreWithdrawAmount || "").replace(",", "."));
       if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter a valid withdraw amount.");
       if (!_isAddr(coreWithdrawAddress)) throw new Error("Enter a valid destination address.");
-      const chainNativeNow = nativeSymbolForChain(coreVaultOnchain?.chain || balActiveChain || "");
+      const chainNativeNow = nativeSymbolForChain(withdrawNetwork);
       const isNativeAsset = !!selected.tokenState?.native || (!!chainNativeNow && selected.symbol === chainNativeNow);
       if (!selected.tokenState?.config?.withdrawEnabled && !(isNativeAsset && selected.available > 0)) {
         throw new Error(`${selected.symbol} withdrawals are not enabled in CoreVault.`);
@@ -6521,7 +6531,7 @@ const refreshProfitPayoutSettings = async () => {
       setCoreWithdrawQuote({
         kind: selected.source === "BASE_CAPITAL" ? "DIRECT_BASE_WITHDRAW" : "DIRECT_PROFIT_WITHDRAW",
         asset: selected.symbol, amount, grossAmount: amount, netAmount: amount,
-        source: selected.source, available: selected.available,
+        source: selected.source, available: selected.available, chain: withdrawNetwork, wallet: String(wallet).toLowerCase(), recipient: coreWithdrawAddress.toLowerCase(), rawAmount: String(coreWithdrawAmount).trim().replace(",", "."),
         costsIncluded: { gasUsd: 0, swapUsd: 0, slippageUsd: 0, routingBufferUsd: 0 },
         gasPaidSeparately: true, directVaultWithdrawal: true,
       });
@@ -6536,7 +6546,8 @@ const refreshProfitPayoutSettings = async () => {
     try {
       setTxMsg("");
       if (!wallet) throw new Error("Wallet not connected.");
-      if (!coreWithdrawQuote) throw new Error("Prepare the withdraw preview first.");
+      if (!coreWithdrawQuote || coreWithdrawQuote.chain !== withdrawNetwork || coreWithdrawQuote.wallet !== String(wallet).toLowerCase() || coreWithdrawQuote.recipient !== String(coreWithdrawAddress).toLowerCase() || coreWithdrawQuote.rawAmount !== String(coreWithdrawAmount).trim().replace(",", ".") || coreWithdrawQuote.source !== coreWithdrawSource || coreWithdrawQuote.asset !== coreWithdrawAsset) throw new Error("Prepare a new withdraw preview for the selected network.");
+      if (!withdrawVaultOnchain?.connected || withdrawVaultLoading) throw new Error("Selected network balance is not confirmed.");
       const selected = _selectedWithdrawState();
       if (!_isAddr(coreWithdrawAddress)) throw new Error("Enter a valid destination address.");
       const rawAmount = String(coreWithdrawAmount || "").trim().replace(",", ".");
@@ -6547,7 +6558,7 @@ const refreshProfitPayoutSettings = async () => {
       const prepared = await api(`/api/nexus/core-vault/withdraw/prepare-transaction`, {
         method: "POST", token, wallet,
         body: {
-          wallet, chain: balActiveChain || wsChainKey || DEFAULT_CHAIN, asset: selected.symbol, amount: rawAmount,
+          wallet, chain: withdrawNetwork, asset: selected.symbol, amount: rawAmount,
           recipient: coreWithdrawAddress, source: selected.source === "BASE_CAPITAL" ? "BASE_CAPITAL" : "SECURED_PROFIT",
           system: profitSystem,
         },
@@ -6555,13 +6566,16 @@ const refreshProfitPayoutSettings = async () => {
       const tx = prepared?.transaction;
       if (!tx?.to || !tx?.data) throw new Error("Backend did not return a V5 withdrawal transaction.");
       const provider = await _getEmbeddedProvider();
-      const chainId = Number(prepared?.chainId || 1);
+      const chainId = Number(CHAIN_ID[withdrawNetwork]);
+      if (!chainId || Number(prepared?.chainId) !== chainId || (prepared?.chain && String(prepared.chain).toUpperCase() !== withdrawNetwork)) throw new Error("Withdrawal transaction network mismatch.");
       await _trySwitchChain(provider, chainId);
+      const actualChain = await provider.request({ method: "eth_chainId" });
+      if (Number(actualChain) !== chainId) throw new Error("Wallet network mismatch. No withdrawal sent.");
       const hash = await provider.request({ method: "eth_sendTransaction", params: [{ from: wallet, to: tx.to, value: tx.value || "0x0", data: tx.data }] });
       const transactionType = selected.source === "BASE_CAPITAL" ? (selected.tokenState?.native ? "NATIVE VAULT WITHDRAW" : "ERC20 VAULT WITHDRAW") : `${profitSystem} PROFIT WITHDRAW`;
       const txEntry = {
         type: transactionType,
-        chain: prepared?.chain || "ETH",
+        chain: withdrawNetwork,
         asset: selected.symbol,
         amount: rawAmount,
         from: wallet,
@@ -6579,6 +6593,7 @@ const refreshProfitPayoutSettings = async () => {
         await Promise.allSettled([
           Promise.resolve().then(() => refreshCoreVaultOnchain?.()),
           Promise.resolve().then(() => refreshCoreVaultAccounting?.()),
+          Promise.resolve().then(() => refreshWithdrawVault?.()),
           Promise.resolve().then(() => refreshBalances?.()),
         ]);
       });
@@ -7895,14 +7910,36 @@ useEffect(() => {
   // and wallet-bound; overlapping requests are prevented by useInterval.
   useInterval(refreshCoreVaultAccounting, 5000, !!wallet);
 
+  const refreshWithdrawVault = useCallback(async () => {
+    if (!withdrawSendOpen || !wallet) return;
+    const seq = ++withdrawVaultReadSeq.current;
+    const chain = withdrawNetwork;
+    const walletKey = String(wallet).toLowerCase();
+    try {
+      const res = await api(`/api/nexus/core-vault/onchain-state?chain=${encodeURIComponent(chain)}`, { wallet });
+      if (seq !== withdrawVaultReadSeq.current) return;
+      const state = res?.onchain || res || {};
+      const reported = String(state.chain || state.chainKey || "").toUpperCase();
+      setWithdrawVaultSnapshot({chain,wallet:walletKey,state:reported === chain ? state : {connected:false,chain,status:"error"}});
+    } catch (_) {
+      if (seq === withdrawVaultReadSeq.current) setWithdrawVaultSnapshot({chain,wallet:walletKey,state:{connected:false,chain,status:"error"}});
+    }
+  }, [withdrawSendOpen,wallet,withdrawNetwork,api]);
+  useEffect(() => {
+    if (!withdrawSendOpen) return;
+    void refreshWithdrawVault();
+    return () => { ++withdrawVaultReadSeq.current; };
+  }, [refreshWithdrawVault,withdrawSendOpen]);
+  useInterval(refreshWithdrawVault, 15000, withdrawSendOpen && !!wallet);
+
   const coreWithdrawAssetRows = useMemo(() => {
     // BUILD400: native withdraw for every EVM chain (live + future).
     // Prefer backend `row.native` / onchain.nativeSymbol; fall back to NATIVE_SYMBOL_BY_CHAIN.
-    const tokens = coreVaultOnchain?.tokens || {};
-    const chainKey = String(coreVaultOnchain?.chain || coreVaultOnchain?.chainKey || balActiveChain || "").toUpperCase();
+    const tokens = withdrawVaultOnchain?.tokens || {};
+    const chainKey = String(withdrawVaultOnchain?.chain || withdrawVaultOnchain?.chainKey || withdrawNetwork || "").toUpperCase();
     const chainNative = String(
-      coreVaultOnchain?.nativeSymbol
-      || coreVaultOnchain?.native
+      withdrawVaultOnchain?.nativeSymbol
+      || withdrawVaultOnchain?.native
       || nativeSymbolForChain(chainKey)
       || ""
     ).toUpperCase();
@@ -7943,7 +7980,7 @@ useEffect(() => {
       });
     }
     return rows;
-  }, [coreVaultOnchain, balActiveChain]);
+  }, [withdrawVaultOnchain, withdrawNetwork]);
 
   useEffect(() => {
     if (!coreWithdrawAssetRows.length) return;
@@ -7967,10 +8004,10 @@ useEffect(() => {
   // The /core-vault/accounting endpoint can contain legacy simulation ledgers.
   // Never mix that historical accounting with real wallet balances.
   const coreVaultOverview = useMemo(() => {
-    const tokenEntries = Object.entries(coreVaultOnchain?.tokens || {});
+    const tokenEntries = Object.entries(withdrawVaultOnchain?.tokens || {});
     const isStableSymbol = (sym) => /^USD(?:C|T)(?:$|[_.-])/.test(String(sym || "").toUpperCase());
     const stableTokenReadFailed = tokenEntries.some(([sym, state]) => isStableSymbol(sym) && (!state || state.status === "error" || !state.account));
-    const hasLiveOnchainState = Boolean(coreVaultOnchain?.connected) && !stableTokenReadFailed;
+    const hasLiveOnchainState = Boolean(withdrawVaultOnchain?.connected) && !stableTokenReadFailed;
     const seenTokens = new Set();
     const stableTokens = tokenEntries
       .filter(([symbol, state]) => {
@@ -8006,9 +8043,9 @@ useEffect(() => {
     // Losses and withdrawals cannot be inferred from this cumulative field.
     const lifetimeGrossProfitUsd = sumAccount("lifetimeRealizedProfit");
     const withdrawRow = coreWithdrawAssetRows.find((row) => row.symbol === String(coreWithdrawAsset || "").toUpperCase());
-    const selectedTokenState = coreVaultOnchain?.tokens?.[withdrawRow?.symbol];
+    const selectedTokenState = withdrawVaultOnchain?.tokens?.[withdrawRow?.symbol];
     const withdrawTokenConfirmed = Boolean(selectedTokenState?.account) && selectedTokenState?.status !== "error";
-    const selectedWithdrawUnits = Boolean(coreVaultOnchain?.connected) && withdrawRow && withdrawTokenConfirmed
+    const selectedWithdrawUnits = Boolean(withdrawVaultOnchain?.connected) && withdrawRow && withdrawTokenConfirmed
       ? Math.max(0, Number(coreWithdrawAvailable || 0))
       : null;
 
@@ -8019,9 +8056,9 @@ useEffect(() => {
       selectedWithdrawUnits,
       selectedWithdrawAsset: String(withdrawRow?.symbol || ""),
       selectedWithdrawSource: String(coreWithdrawSource || ""),
-      chain: String(coreVaultOnchain?.chain || "").toUpperCase(),
+      chain: String(withdrawVaultOnchain?.chain || "").toUpperCase(),
     };
-  }, [coreVaultOnchain, coreWithdrawAssetRows, coreWithdrawAsset, coreWithdrawSource, coreWithdrawAvailable]);
+  }, [withdrawVaultOnchain, coreWithdrawAssetRows, coreWithdrawAsset, coreWithdrawSource, coreWithdrawAvailable]);
 
   const [walletUsd, setWalletUsd] = useState({ total: null, byChain: {}, unpriced: 0, ts: null });
   const [walletPx, setWalletPx] = useState({ native: {}, tokenByChain: {}, ts: null });
@@ -25225,6 +25262,29 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   <button className="iconBtn" type="button" onClick={() => setWithdrawSendOpen(false)} aria-label="Close">×</button>
                 </div>
 
+                <div style={{marginTop:12,padding:10,borderRadius:12,background:"rgba(64,196,255,.045)",border:"1px solid rgba(64,196,255,.20)"}}>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:8}}>
+                    <b style={{fontSize:12}}>Network</b>
+                    <span className="muted" style={{fontSize:11}}>{withdrawNetwork} · {withdrawVaultLoading ? "Loading…" : withdrawVaultOnchain?.connected ? "LIVE" : "Not confirmed"}</span>
+                  </div>
+                  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(65px,1fr))",gap:6}}>
+                    {PRIMARY_EVM_CHAINS.map(chain => {
+                      const selected = chain === withdrawNetwork;
+                      return <button key={chain} type="button" className={selected?"btn":"btnGhost"} aria-pressed={selected}
+                        disabled={coreWithdrawQuoteBusy || coreWithdrawExecuteBusy || profitPayoutBusy || coreDepositBusy || txBusy}
+                        onClick={() => {
+                          if(selected) return;
+                          ++withdrawVaultReadSeq.current;
+                          setWithdrawVaultSnapshot(null);
+                          setCoreWithdrawQuote(null);
+                          setCoreWithdrawAmount("");
+                          setCoreWithdrawAsset(nativeSymbolForChain(chain));
+                          setTxMsg("");
+                          setWithdrawNetwork(chain);
+                        }} style={{minWidth:0,height:36,fontSize:12,fontWeight:850}}>{chain}</button>;
+                    })}
+                  </div>
+                </div>
                 <div style={{ marginTop: 14, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
                   {[
                     ["Stablecoin Balance", coreVaultOverview.stableBalanceUsd],
@@ -25310,10 +25370,10 @@ const handlePanelActivate = useCallback((name) => (e) => {
 
                     <div style={{ marginTop: 9, display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
                       <span className="muted">Available from selected source</span>
-                      <b>{coreWithdrawAvailable.toFixed(coreWithdrawAssetRows.find((row) => row.symbol === coreWithdrawAsset)?.native ? 6 : 2)} {coreWithdrawAsset}</b>
+                      <b>{withdrawVaultOnchain?.connected && coreVaultOverview.selectedWithdrawUnits != null ? `${coreWithdrawAvailable.toFixed(coreWithdrawAssetRows.find((row) => row.symbol === coreWithdrawAsset)?.native ? 6 : 2)} ${coreWithdrawAsset}` : "—"}</b>
                     </div>
 
-                    <button type="button" className="btn" onClick={previewCoreVaultWithdraw} disabled={coreWithdrawQuoteBusy || !wallet} style={{ width: "100%", height: 44, marginTop: 12 }}>
+                    <button type="button" className="btn" onClick={previewCoreVaultWithdraw} disabled={coreWithdrawQuoteBusy || coreWithdrawExecuteBusy || !wallet || !withdrawVaultOnchain?.connected || coreVaultOverview.selectedWithdrawUnits == null} style={{ width: "100%", height: 44, marginTop: 12 }}>
                       {coreWithdrawQuoteBusy ? "Preparing preview…" : "Preview Withdraw"}
                     </button>
                   </div>
@@ -25331,7 +25391,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                         <div className="hr" style={{ margin: "2px 0" }} />
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 14 }}><span>Receive</span><b style={{ color: "#54f0a4" }}>{Number(coreWithdrawQuote.netAmount || 0).toFixed(coreWithdrawAssetRows.find((row) => row.symbol === coreWithdrawAsset)?.native ? 6 : 2)} {coreWithdrawAsset}</b></div>
                         <div className="muted" style={{ fontSize: 11, lineHeight: 1.4 }}>{coreWithdrawQuote.gasPaidSeparately ? "Direct CoreVault withdrawal. Network gas is paid separately in ETH; no swap or routing buffer is deducted." : "Preview only. Unused routing buffer returns to the user stable balance."}</div>
-                        <button type="button" className="btn" onClick={confirmCoreVaultWithdraw} disabled={coreWithdrawExecuteBusy || !coreWithdrawQuote || Number(coreWithdrawQuote.netAmount || 0) <= 0} style={{ width: "100%", height: 42, marginTop: 3 }}>{coreWithdrawExecuteBusy ? "Withdrawing…" : "Confirm Withdraw"}</button>
+                        <button type="button" className="btn" onClick={confirmCoreVaultWithdraw} disabled={coreWithdrawExecuteBusy || !withdrawVaultOnchain?.connected || !coreWithdrawQuote || coreWithdrawQuote.chain !== withdrawNetwork || Number(coreWithdrawQuote.netAmount || 0) <= 0} style={{ width: "100%", height: 42, marginTop: 3 }}>{coreWithdrawExecuteBusy ? "Withdrawing…" : "Confirm Withdraw"}</button>
                       </div>
                     )}
                   </div>
@@ -25341,7 +25401,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                     <div>
                       <div className="cardTitle" style={{ margin: 0, fontSize: 15 }}>Automatic Profit Payout</div>
-                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Only realized profit already secured in the selected V5 settlement asset can be paid out. Open-position profit never counts.</div>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Wallet-wide payout settings (independent of the network above). Only realized profit already secured in the V5 settlement asset can be paid out. Open-position profit never counts.</div>
                     </div>
                     <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 800 }}>
                       <input
@@ -25393,8 +25453,8 @@ const handlePanelActivate = useCallback((name) => (e) => {
                 </div>
 
                 <div style={{ marginTop: 12, padding: 10, borderRadius: 12, background: "rgba(255,193,7,0.07)", border: "1px solid rgba(255,193,7,0.22)", fontSize: 12, lineHeight: 1.45 }}>
-                  {coreVaultOnchain?.connected ? (
-                    <><b>Trading Wallet connected.</b> Balances are read directly from the smart contract on {String(coreVaultOnchain?.chain || "the selected network")}. Trade execution also requires valid router routes and Privy authorization.</>
+                  {withdrawVaultOnchain?.connected ? (
+                    <><b>Trading Wallet connected.</b> Balances are read directly from the smart contract on {withdrawNetwork}. Trade execution also requires valid router routes and Privy authorization.</>
                   ) : (
                     <><b>Trading Wallet not confirmed.</b> Check the network and connection. No withdrawable amount is assumed without current on-chain data.</>
                   )}

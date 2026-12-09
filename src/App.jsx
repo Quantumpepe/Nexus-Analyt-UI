@@ -2564,7 +2564,7 @@ function comparePeriodReturn(values, index) {
   return Number.isFinite(first) && Number.isFinite(current) && current > 0
     ? (current / first - 1) * 100 : null;
 }
-function buildCompareDisplayChart(series, bases, timeframe) {
+function buildCompareDisplayChart(series, bases, timeframe, windowStart, windowEnd) {
   const chart = buildUnifiedChart(series);
   const maxTailAge = timeframe === "1D" ? 2*3600000 :
     ["7D","30D"].includes(timeframe) ? 6*3600000 : 2*COMPARE_DAY_MS;
@@ -2577,7 +2577,7 @@ function buildCompareDisplayChart(series, bases, timeframe) {
     // tail. Missing or stale observations remain null; no invented live price.
     chart.lines[sym] = chart.lines[sym].map((v,i) => last && chart.x[i] <= last+maxTailAge ? v : null);
   }
-  return {...chart, performanceBases:bases, lastObserved};
+  return {...chart, performanceBases:bases, lastObserved, windowStart, windowEnd};
 }
 function computeComparePeriodPairs(view, tf, weightsInput, ratings = {}) {
   const {series, start, end, spec} = view;
@@ -2794,8 +2794,8 @@ function SvgChart({ chart, height = 320, highlightedSyms = [], onHoverSym, index
 
     // Position samples by their timestamps, not by their array indices.
     // Market history often has unequal time gaps (weekends/illiquid coins).
-    const xStart = Number(x[0]);
-    const xEnd = Number(x[x.length - 1]);
+    const xStart = Number.isFinite(chart?.windowStart) && chart.windowStart > 0 ? chart.windowStart : Number(x[0]);
+    const xEnd = Number.isFinite(chart?.windowEnd) && chart.windowEnd >= xStart ? chart.windowEnd : Number(x[x.length - 1]);
     const xDuration = xEnd - xStart;
     const sx = (i) => padL + (xDuration > 0
       ? ((Number(x[i]) - xStart) / xDuration) * innerW
@@ -2808,9 +2808,9 @@ function SvgChart({ chart, height = 320, highlightedSyms = [], onHoverSym, index
     const sy = (v) => syTV(tVal(v));
     const GRID_TICKS = 6;
     const ticksTV = Array.from({ length: GRID_TICKS }, (_, i) => min + ((max - min) * i) / (GRID_TICKS - 1));
-const tMin = x[0];
-    const tMid = (Number(tMin) + Number(x[x.length - 1])) / 2;
-    const tMax = x[x.length - 1];
+const tMin = xStart;
+    const tMid = (xStart + xEnd) / 2;
+    const tMax = xEnd;
 
     const makePath = (sym) => {
       const arr = plotLines[sym] || [];
@@ -11878,8 +11878,8 @@ _writePairExplainCache(pairStr, PAIR_EXPLAIN_TF, series);
   },[compareReferenceKey,compareChartMode,timeframe,token]);
   const compareReferenceHistory = compareReferenceRange === "1Y" ? (pairHistoryState.key===pairHistoryKey?pairHistoryState.series:(_cmpGetCached(compareSymbols,"1Y",compareCoinIds)||{})) : (compareReferenceState.key===compareReferenceKey?compareReferenceState.series:(_cmpGetCached(compareSymbols,compareReferenceRange,compareCoinIds)||{}));
   const compareBases = useMemo(()=>compareIndexBases(compareReferenceHistory,comparePeriodData,timeframe),[compareReferenceHistory,comparePeriodData,timeframe]);
-  const compareDisplayChart = useMemo(()=>buildCompareDisplayChart(Object.fromEntries(visibleCompareSymbols.map(sym=>[sym,comparePeriodData.series[sym]||[]])),compareBases,timeframe),[visibleCompareSymbols,comparePeriodData,compareBases,timeframe]);
-  const compareDetailChart = useMemo(()=>buildCompareDisplayChart(gridModalSym?{[gridModalSym]:comparePeriodData.series[gridModalSym]||[]}: {},compareBases,timeframe),[gridModalSym,comparePeriodData,compareBases,timeframe]);
+  const compareDisplayChart = useMemo(()=>buildCompareDisplayChart(Object.fromEntries(visibleCompareSymbols.map(sym=>[sym,comparePeriodData.series[sym]||[]])),compareBases,timeframe,comparePeriodData.start,comparePeriodData.end),[visibleCompareSymbols,comparePeriodData,compareBases,timeframe]);
+  const compareDetailChart = useMemo(()=>buildCompareDisplayChart(gridModalSym?{[gridModalSym]:comparePeriodData.series[gridModalSym]||[]}: {},compareBases,timeframe,comparePeriodData.start,comparePeriodData.end),[gridModalSym,comparePeriodData,compareBases,timeframe]);
   const periodPairsAll = useMemo(()=>computeComparePeriodPairs(comparePeriodData,timeframe,activeCompareWeights,ratingSummaryBySymbol),[comparePeriodData,timeframe,activeCompareWeights,ratingSummaryBySymbol]);
   const periodPairsSorted = useMemo(()=>{
     const field={spread:"spreadPct","rsi-gap":"rsiGap",correlation:"corr"}[bestPairsSortMode];

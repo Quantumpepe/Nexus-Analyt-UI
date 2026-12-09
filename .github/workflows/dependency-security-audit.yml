@@ -85,6 +85,14 @@ jobs:
           fs.writeFileSync("src/App.jsx",s);
           JS
           npm install --package-lock-only --ignore-scripts --no-audit
+          cp package-lock.json sdk10-lock.json
+          cp package.json sdk10-package.json
+          # Final advisory root: Reown's old validation dependency. Test its supported major upgrade as a coordinated family, not a forced zod substitution.
+          npm view @reown/appkit@2.0.0 dependencies peerDependencies engines --json
+          npm view @reown/appkit-wallet@2.0.0 dependencies --json
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));const family=["appkit","appkit-controllers","appkit-pay","appkit-scaffold-ui","appkit-ui","appkit-utils","appkit-wallet"];for(const n of family)p.overrides["@reown/"+n]="2.0.0";fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
+          npm install --package-lock-only --ignore-scripts --no-audit
+          node -e 'const p=require("./package-lock.json").packages;for(const [k,v] of Object.entries(p))if(k.includes("/@reown/appkit")||k.endsWith("/zod"))console.log(k,v.version);'
           npm audit --json > audit-targeted.json || true
           npm audit --omit=dev --json > audit-production-targeted.json || true
           node -e 'for(const file of ["audit-targeted.json","audit-production-targeted.json"]){const a=require("./"+file);console.log(file,JSON.stringify(a.metadata||a.error));if(!a.vulnerabilities)process.exitCode=1;for(const [name,v] of Object.entries(a.vulnerabilities||{}))console.log(JSON.stringify({name,severity:v.severity,range:v.range,fix:v.fixAvailable,via:v.via.map(x=>typeof x==="string"?x:{name:x.name,range:x.range,url:x.url}),nodes:v.nodes}));}'
@@ -117,4 +125,6 @@ jobs:
             best-package.json
             sdk28-lock.json
             sdk28-package.json
+            sdk10-lock.json
+            sdk10-package.json
             src/App.jsx

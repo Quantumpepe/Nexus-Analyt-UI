@@ -2697,11 +2697,11 @@ function buildMonthlyTicks(tMin, tMax) {
 // ------------------------
 // SVG chart with y-scale + x labels
 // ------------------------
-function SvgChart({ chart, height = 320, highlightedSyms = [], onHoverSym, indexMode, performanceMode = false, timeframe, colorForSym, lineClassForSym }) {
+function SvgChart({ chart, height = 320, highlightedSyms = [], onHoverSym, indexMode, performanceMode = false, periodAxis = false, timeframe, colorForSym, lineClassForSym }) {
   const { x, lines, order } = chart || { x: [], lines: {}, order: [] };
   const syms = order?.length ? order : Object.keys(lines || {});
 
-  const plotLines = (indexMode || performanceMode) ? compareIndexedLines(lines, performanceMode ? (chart?.performanceBases || {}) : null) : lines;
+  const plotLines = (indexMode || performanceMode) ? compareIndexedLines(lines, performanceMode && !periodAxis ? (chart?.performanceBases || {}) : null) : lines;
 
   // BUILD559: selected coin keeps a single-value tooltip; visible ticker identifies the nearest line.
   const [hoverIdx, setHoverIdx] = useState(null);
@@ -2825,7 +2825,7 @@ const tMin = x[0];
       return d;
     };
 
-    const yFmt = (tv) => ((indexMode || performanceMode) ? fmtDeltaPct(tv) : fmtUsd(invTVal(tv)));
+    const yFmt = (tv) => performanceMode && !periodAxis ? tv.toFixed(2) : ((indexMode || performanceMode) ? fmtDeltaPct(tv) : fmtUsd(invTVal(tv)));
     // The selection already dims other curves. Make the hover data obey the SAME selection.
     const selectedHoverSet = new Set((highlightedSyms || []).map((sym) => String(sym || "").toUpperCase()));
     const hoverSyms = selectedHoverSet.size
@@ -25619,7 +25619,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   de={
                     <>
                       <p><b>Was ist das?</b> Compare vergleicht bis zu 20 Coins aus deiner Watchlist-Compare-Auswahl.</p>
-                      <p><b>Price</b> zeigt die echten Preiswerte. <b>Index 100</b> zeigt die prozentuale Entwicklung relativ zum historischen Referenzkurs 7 Tage vor dem Zeitraum (bei 2Y erster verfügbarer Kurs). Die Achse zeigt den historischen Abstand; Tooltip und Kachelwert zeigen separat die Veränderung seit dem ersten verfügbaren Kurs im ausgewählten Zeitraum.</p>
+                      <p><b>Price</b> zeigt die echten Preiswerte. <b>Index 100</b> zeigt die prozentuale Entwicklung relativ zum historischen Referenzkurs 7 Tage vor dem Zeitraum (bei 2Y erster verfügbarer Kurs). Im Overlay zeigt die Achse historische Indexpunkte (keine Prozentwerte); Tooltip, Kachelwert und Einzelchart zeigen die Veränderung seit dem ersten verfügbaren Kurs im ausgewählten Zeitraum.</p>
                       <p><b>Overlay</b> zeigt alle gewählten Coins in einem gemeinsamen Chart. <b>Grid</b> zeigt pro Coin eine kleine Kachel.</p>
                       <p><b>First 10 / Next 10 / All</b> steuert, ob du die ersten 10, die zweiten 10 oder alle Compare-Coins sehen willst.</p>
                       <p><b>Grid-Detail:</b> Klick auf eine Kachel öffnet den großen Chart. Dort kannst du direkt zwischen Price und Index 100 umschalten.</p>
@@ -25658,7 +25658,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   en={
                     <>
                       <p><b>What is this?</b> Compare compares up to 20 coins from your Watchlist Compare selection.</p>
-                      <p><b>Price</b> shows real price values. <b>Index 100</b> shows percentage performance relative to the observed price seven days before the window (first available price for 2Y). The axis shows the historical offset; tooltip and tile values separately show the return since the first available price within the selected window.</p>
+                      <p><b>Price</b> shows real price values. <b>Index 100</b> shows percentage performance relative to the observed price seven days before the window (first available price for 2Y). The overlay axis shows historical index points (not percentages); tooltip, tile value and individual chart show the return since the first available price within the selected window.</p>
                       <p><b>Overlay</b> shows all selected coins in one shared chart. <b>Grid</b> shows a small tile for each coin.</p>
                       <p><b>First 10 / Next 10 / All</b> controls whether you see the first 10, the next 10, or all selected Compare coins.</p>
                       <p><b>Grid detail:</b> Click a tile to open the large chart. There you can switch directly between Price and Index 100.</p>
@@ -26238,13 +26238,13 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   <div className="cardTitle">{gridModalSym} chart</div>
                   <div className="muted tiny" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
                     <span>{timeframe}</span>
-                    <span>{compareChartMode === "index" ? "Index 100" : "Price (USD)"}</span>
+                    <span>{compareChartMode === "index" ? "Period return (%)" : "Price (USD)"}</span>
                     {gridModalRow ? <span>{fmtUsd(Number(gridModalRow?.price))}</span> : null}
-                    {gridModalRow?.change24h != null ? (
-                      <span style={{ color: Number(gridModalRow?.change24h) >= 0 ? "var(--green)" : "var(--red)" }}>
-                        {fmtPct(Number(gridModalRow?.change24h))}
-                      </span>
-                    ) : null}
+                    {(() => {
+                      const values = compareDetailChart?.lines?.[gridModalSym] || [];
+                      const pct = comparePeriodReturn(values, values.findLastIndex(v => Number.isFinite(v) && v > 0));
+                      return pct == null ? null : <span style={{ color: pct >= 0 ? "var(--green)" : "var(--red)" }}>{fmtPct(pct)} ({timeframe})</span>;
+                    })()}
                     <span>Hover for date + value</span>
                   </div>
                 </div>
@@ -26274,6 +26274,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
               <div className="cardBody" style={{ display: "grid", gap: 12 }}>
                 <SvgChart
                   chart={compareDetailChart}
+                  periodAxis={true}
                   height={440}
                   highlightedSyms={[]}
                   onHoverSym={() => {}}

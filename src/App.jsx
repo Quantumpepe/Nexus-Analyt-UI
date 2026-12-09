@@ -2553,11 +2553,10 @@ function compareIndexedLines(lines, bases) {
   }));
 }
 function compareIndexBases(history, view, timeframe) {
-  // Two-year provider history has no preceding reference week. Use the first
-  // actual visible observation only for 2Y; do not invent a pre-window price.
-  if (timeframe === "2Y") return Object.fromEntries(Object.entries(view.series || {})
-    .filter(([,pts]) => pts.length && pts[0].v > 0).map(([sym,pts]) => [sym,pts[0].v]));
-  return compareHistoricalBases(history, view.start - 7*COMPARE_DAY_MS);
+  // Index 100 measures the selected visible window, not the preceding week.
+  return Object.fromEntries(Object.entries(view.series || {})
+    .filter(([,pts]) => pts.length && Number.isFinite(pts[0].v) && pts[0].v > 0)
+    .map(([sym,pts]) => [sym,pts[0].v]));
 }
 function buildCompareDisplayChart(series, bases, timeframe) {
   const chart = buildUnifiedChart(series);
@@ -25608,7 +25607,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   de={
                     <>
                       <p><b>Was ist das?</b> Compare vergleicht bis zu 20 Coins aus deiner Watchlist-Compare-Auswahl.</p>
-                      <p><b>Price</b> zeigt die echten Preiswerte. <b>Index 100</b> zeigt die prozentuale Entwicklung relativ zum historischen Referenzkurs 7 Tage vor dem Zeitraum. Bei 2Y gilt mangels aelterer Historie der erste verfuegbare Kurs im Zeitraum.</p>
+                      <p><b>Price</b> zeigt die echten Preiswerte. <b>Index 100</b> zeigt die prozentuale Entwicklung relativ zum ersten verfügbaren Kurs im gewählten Zeitraum (Start: 0 %).</p>
                       <p><b>Overlay</b> zeigt alle gewählten Coins in einem gemeinsamen Chart. <b>Grid</b> zeigt pro Coin eine kleine Kachel.</p>
                       <p><b>First 10 / Next 10 / All</b> steuert, ob du die ersten 10, die zweiten 10 oder alle Compare-Coins sehen willst.</p>
                       <p><b>Grid-Detail:</b> Klick auf eine Kachel öffnet den großen Chart. Dort kannst du direkt zwischen Price und Index 100 umschalten.</p>
@@ -25647,7 +25646,7 @@ const handlePanelActivate = useCallback((name) => (e) => {
                   en={
                     <>
                       <p><b>What is this?</b> Compare compares up to 20 coins from your Watchlist Compare selection.</p>
-                      <p><b>Price</b> shows real price values. <b>Index 100</b> shows percentage performance using an observed price seven days before the window. For 2Y, the first available price in the window is used because older history is unavailable.</p>
+                      <p><b>Price</b> shows real price values. <b>Index 100</b> shows percentage performance relative to the first available price within the selected window (starting at 0%).</p>
                       <p><b>Overlay</b> shows all selected coins in one shared chart. <b>Grid</b> shows a small tile for each coin.</p>
                       <p><b>First 10 / Next 10 / All</b> controls whether you see the first 10, the next 10, or all selected Compare coins.</p>
                       <p><b>Grid detail:</b> Click a tile to open the large chart. There you can switch directly between Price and Index 100.</p>

@@ -2849,9 +2849,8 @@ const tMin = xStart;
     // Otherwise it will disappear on narrower rendered charts when moving right.
     const tooltipGap = 16;
     const chartPad = 12;
-    const compactHover = hoverSyms.length > 5;
-    const compactColumns = chartCssColumns(hoverPos.chartW || w, hoverSyms.length);
-    function chartCssColumns(width, count) { return Math.min(Math.ceil(count / 5), Math.max(2, Math.floor((width - 24) / 145))); }
+    const compactHover = hoverSyms.length > 1;
+    const compactColumns = Math.min(hoverSyms.length, Math.max(1, Math.min(Math.ceil(hoverSyms.length / 5), Math.floor(((hoverPos.chartW || w) - 24) / 145))));
     const chartCssW = hoverPos.chartW || w;
     const chartCssH = hoverPos.chartH || h;
 
@@ -3010,7 +3009,7 @@ const tMin = xStart;
           </div>
 
           {compactHover ? (
-            <div style={{display:"grid",gridTemplateColumns:`repeat(${compactColumns}, minmax(0, 1fr))`,columnGap:12,rowGap:4,fontSize:11,lineHeight:1.2}}>
+            <div style={{display:"grid",gridTemplateColumns:`repeat(${compactColumns}, minmax(0, 1fr))`,gridAutoFlow:"row",width:Math.min(compactColumns*150,Math.max(0,chartCssW-48)),columnGap:12,rowGap:4,fontSize:11,lineHeight:1.2}}>
               {hoverSyms.map(sym => {
                 const val = plotLines?.[sym]?.[hoverIdx];
                 const pct = performanceMode ? comparePeriodReturn(lines?.[sym], hoverIdx) : indexMode ? val - 100 : null;
@@ -25833,9 +25832,9 @@ const handlePanelActivate = useCallback((name) => (e) => {
               <div className="chartHeader">
                 <div className="label"></div>
                 <div className="rowBtn">
-                  <button className={`chip ${comparePage === "first10" ? "active" : ""}`} onClick={() => setComparePage("first10")} disabled={compareSymbols.length === 0}>First 10</button>
-                  <button className={`chip ${comparePage === "next10" ? "active" : ""}`} onClick={() => setComparePage("next10")} disabled={compareSymbols.length <= 10}>Next 10</button>
-                  <button className={`chip ${comparePage === "all" ? "active" : ""}`} onClick={() => setComparePage("all")} disabled={compareSymbols.length === 0}>All</button>
+                  <button className={`chip ${comparePage === "first10" ? "active" : ""}`} onClick={() => {setHighlightedSyms([]);setComparePage("first10");}} disabled={compareSymbols.length === 0}>First 10</button>
+                  <button className={`chip ${comparePage === "next10" ? "active" : ""}`} onClick={() => {setHighlightedSyms([]);setComparePage("next10");}} disabled={compareSymbols.length <= 10}>Next 10</button>
+                  <button className={`chip ${comparePage === "all" ? "active" : ""}`} onClick={() => {setHighlightedSyms([]);setComparePage("all");}} disabled={compareSymbols.length === 0}>All</button>
                 </div>
                 <div className="muted tiny">{compareLoading ? "Loading…" : `${visibleHighlightedSyms.length || visibleCompareSymbols.length}/${visibleCompareSymbols.length} active`}</div>
               </div>

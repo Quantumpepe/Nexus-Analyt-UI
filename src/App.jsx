@@ -1403,6 +1403,23 @@ function withWalletQuery(path, walletLike = "") {
   return `${url}${sep}wallet=${encodeURIComponent(wa)}&wallet_address=${encodeURIComponent(wa)}`;
 }
 
+let sessionTokenProvider = null;
+function isSessionApi(path) {
+  return /^\/api\/(?:grid|rotation-sessions|nkr|trader|live|shadow\/health|nexus\/(?:trading|nkr|panic-protect|live-reservation|engine-history|shadow\/executor|decision-log))(?:[/?]|$)/.test(path);
+}
+
+async function sessionBearer(path, supplied) {
+  const token = String(supplied || "").trim();
+  if (!isSessionApi(path) || !sessionTokenProvider) return token;
+  // Preserve backend-signed sessions. Refresh Privy credentials before sending,
+  // never replay a state-changing request after an authentication error.
+  if (token && !/^eyJ[^.]+\.eyJ[^.]+\.[^.]+$/.test(token)) return token;
+  const provider = sessionTokenProvider;
+  const fresh = String((await provider()) || "").trim();
+  if (provider !== sessionTokenProvider || !fresh) throw new Error("Sign in again to continue.");
+  return fresh;
+}
+
 async function api(
   path,
   { method = "GET", token, body, signal, wallet } = {}
@@ -1414,7 +1431,7 @@ async function api(
   // - Frontend must NOT contain backend/API secrets.
   // - Use the user/session token when available, plus credentials: "include" for cookies.
   const candidates = [];
-  const t = (token || "").trim();
+  const t = await sessionBearer(path, token);
   if (t) candidates.push(t);
 
   // Deduplicate while preserving order
@@ -1440,8 +1457,8 @@ async function api(
     // GET requests already receive wallet + wallet_address as query params via withWalletQuery().
     // Adding a custom X-Wallet-Address header to every GET turns simple GETs into CORS preflight
     // pairs (OPTIONS + GET). That doubled/throttled the app with thousands of network rows.
-    // Keep the wallet header only for non-GET requests where JSON body actions may need it.
-    if (wa && method !== "GET") {
+    // Authenticated session reads also need the wallet assertion for Privy verification.
+    if (wa && (method !== "GET" || (bearer && isSessionApi(requestPath)))) {
       headers["X-Wallet-Address"] = wa;
     }
 
@@ -3704,22 +3721,42 @@ function isRetiredShadowEvent(event) {
   return tags.some((value) => /(^|[^a-z])(shadow|paper[-_ ]?only|simulated)(?=$|[^a-z])/i.test(String(value || "")));
 }
 
+function historyNumber(...values) {
+  for (const v of values) {
+    if ((typeof v !== "number" && typeof v !== "string") || String(v).trim() === "") continue;
+    if (Number.isFinite(Number(v))) return Number(v);
+  }
+  return null;
+}
+
+function historyNet(ev) {
+  return historyNumber(ev.netUsd, ev.net_usd, ev.netProfitUsd, ev.net_profit_usd, ev.profitUsd, ev.pnlUsd, ev.realized_pnl);
+}
+
+function historyMatches(ev, filter) {
+  const tokens = [ev.status, ev.eventType, ev.event_type, ev.action, ev.side, ev.receiptStatus, ev.operationStatus]
+    .map(x => String(x || "").toUpperCase()).join(" ").split(/[^A-Z0-9]+/);
+  const has = (...names) => names.some(name => tokens.includes(name));
+  if (filter === "ALL") return true;
+  if (filter === "ONCHAIN") return /^0x[a-f0-9]{64}$/i.test(String(ev.txHash || ev.tx_hash || ""));
+  const failed = has("ERROR","FAILED","FAIL","FAILURE","BLOCKED","REVERT","REVERTED","REJECTED");
+  if (filter === "ERROR") return failed;
+  if (failed) return false;
+  if (filter === "PROFIT") return historyNet(ev) > 0;
+  if (filter === "LOSS") return historyNet(ev) < 0;
+  const closed = has("EXIT","CLOSE","CLOSED","SELL","SETTLED","STOPPED","FINALIZED","CANCELLED","CANCELED","EXPIRED");
+  const opened = has("ENTRY","BUY","OPEN","OPENED","ACTIVE","RUNNING","STARTED","RESUMED");
+  if (filter === "OPEN") return opened && !closed;
+  if (filter === "CLOSED") return closed || (!opened && has("FILLED"));
+  return false;
+}
+
 function EngineEventHistory({ engine, events = [], onVerify }) {
   const [showAll, setShowAll] = useState(false);
   const [filter, setFilter] = useState("ALL");
   // BUILD602: only real/live/monitor records belong in visible event history.
   const rows = (Array.isArray(events) ? events : []).filter((ev) => !isRetiredShadowEvent(ev));
-  const filtered = rows.filter((ev) => {
-    const status = String(ev?.status || ev?.eventType || ev?.action || "EVENT").toUpperCase();
-    if (filter === "ALL") return true;
-    if (filter === "ONCHAIN") return /^0x[a-fA-F0-9]{64}$/.test(String(ev?.txHash || ""));
-    if (filter === "OPEN") return status.includes("OPEN") || status.includes("ACTIVE") || status.includes("RUNNING");
-    if (filter === "CLOSED") return status.includes("CLOSED") || status.includes("FILLED") || status.includes("SETTLED") || status.includes("STOPPED");
-    if (filter === "PROFIT") return Number(ev?.netUsd ?? ev?.profitUsd ?? ev?.pnlUsd ?? 0) > 0;
-    if (filter === "LOSS") return Number(ev?.netUsd ?? ev?.profitUsd ?? ev?.pnlUsd ?? 0) < 0;
-    if (filter === "ERROR") return status.includes("ERROR") || status.includes("FAIL") || status.includes("BLOCKED");
-    return true;
-  });
+  const filtered = rows.filter(ev => historyMatches(ev, filter));
   const visible = showAll ? filtered : filtered.slice(0, 10);
   const exportFile = (kind) => {
     const stamp = Date.now();
@@ -3727,9 +3764,9 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
       const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = `${engine.toLowerCase()}-event-history-${stamp}.json`; a.click(); URL.revokeObjectURL(url); return;
     }
-    const cols = ["ts","eventType","status","chain","asset","side","priceUsd","quantity","budgetUsd","grossUsd","costsUsd","netUsd","reason","txHash"];
+    const cols = ["ts","eventType","status","sessionId","slotId","accountingSource","swapCheckedAt","swapCurrency","swapProceeds","swapCostBasis","swapDifferenceBeforeFees","chain","asset","side","priceUsd","quantity","budgetUsd","grossUsd","costsUsd","netUsd","estimatedGrossUsd","estimatedExitCostsUsd","estimatedNetUsd","source","operationStatus","receiptStatus","gasUsedNative","reason","txHash"];
     const esc = (v) => `"${String(v ?? "").replaceAll('"','""')}"`;
-    const lines = [cols.join(","), ...filtered.map((ev) => cols.map((c) => esc(ev?.[c] ?? "")).join(","))];
+    const lines = [cols.join(","), ...filtered.map((ev) => { const s = ev.swapAccounting; const row = {...ev, swapCheckedAt:s?.checkedAt, swapCurrency:s?.currency, swapProceeds:s?.proceeds, swapCostBasis:s?.costBasis, swapDifferenceBeforeFees:s?.difference}; return cols.map((c) => esc(row[c] ?? "")).join(","); })];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = `${engine.toLowerCase()}-event-history-${stamp}.csv`; a.click(); URL.revokeObjectURL(url);
   };
@@ -3738,7 +3775,7 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
       <summary style={{ cursor: "pointer", padding: "9px 10px", fontWeight: 950, color: "#8bdcff", listStyle: "none" }}>{engine} Event History · {rows.length} saved</summary>
       <div style={{ display: "grid", gap: 7, padding: "0 10px 10px" }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-          {["ALL","ONCHAIN","OPEN","CLOSED","PROFIT","LOSS","ERROR"].map((x) => <button key={x} type="button" className="miniBtn" onClick={() => setFilter(x)} style={{ opacity: filter === x ? 1 : .65 }}>{x}</button>)}
+          {["ALL","ONCHAIN","OPEN","CLOSED","PROFIT","LOSS","ERROR"].map((x) => <button key={x} type="button" className="miniBtn" onClick={() => setFilter(x)} style={{ opacity: filter === x ? 1 : .65 }}>{x} ({rows.filter(ev => historyMatches(ev, x)).length})</button>)}
           <button type="button" className="miniBtn" onClick={() => setShowAll((v) => !v)}>{showAll ? "Show latest 10" : "Show Full History"}</button>
           <button type="button" className="miniBtn" onClick={() => exportFile("csv")}>Export CSV</button>
           <button type="button" className="miniBtn" onClick={() => exportFile("json")}>Export JSON</button>
@@ -3747,26 +3784,33 @@ function EngineEventHistory({ engine, events = [], onVerify }) {
         {visible.length ? visible.map((ev, i) => {
           const ts = Number(ev?.ts || ev?.updatedTs || ev?.createdTs || 0);
           const status = String(ev?.status || ev?.eventType || ev?.action || "EVENT").toUpperCase();
-          const net = Number(ev?.netUsd ?? ev?.profitUsd ?? ev?.pnlUsd ?? 0);
+          const net = historyNet(ev);
           const whenMs = ts ? (ts < 1000000000000 ? ts * 1000 : ts) : 0;
           const when = whenMs && Number.isFinite(whenMs) && whenMs >= 946684800000 && whenMs <= Date.now() + 86400000
             ? new Date(whenMs).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
           const px = Number(ev?.priceUsd || ev?.price || ev?.fillPrice || 0);
           const hasAmount = Number(ev?.budgetUsd || ev?.amountUsd || 0) > 0;
-          const hasPnl = ev?.metricsVerified === true || (Number(ev?.grossUsd || 0) !== 0 || Number(ev?.costsUsd || 0) !== 0 || Number(ev?.netUsd || 0) !== 0);
+          const gross = historyNumber(ev.grossUsd, ev.gross_profit_usd), costs = historyNumber(ev.costsUsd, ev.fees_usd);
           const isConfirmed = ev?.onchainConfirmed === true;
+          const estimate = historyNumber(ev.estimatedNetUsd);
+          const diagnostic = ["WORKER_DIAGNOSTIC","OPERATION_LOG"].includes(ev.source);
+          const estimateValue = value => historyNumber(value) === null ? "—" : fmtUsd(Number(value));
           return <div key={ev?.eventKey || `${engine}-${ts}-${i}`} className="muted tiny" style={{ borderTop: "1px solid rgba(255,255,255,.06)", paddingTop: 6 }}>
             <div><b style={{ color: net > 0 ? "#86efac" : net < 0 ? "#ff8a8a" : "#8bdcff" }}>{when} · {ev?.asset || ev?.symbol || "ASSET"} · {status}</b></div>
             <div>{ev?.chain || "—"} · {ev?.side || ev?.action || "—"}{px > 0 ? ` · Entry/Exit ${fmtUsd(px)}` : " · Preis —"}{Number(ev?.quantity || 0) > 0 ? ` · Qty ${fmtQty(Number(ev.quantity))}` : ""}</div>
-            <div>Budget {hasAmount ? fmtUsd(Number(ev?.budgetUsd || ev?.amountUsd)) : "—"} · Gross {hasPnl ? fmtUsd(Number(ev?.grossUsd || 0)) : "—"} · Costs {hasPnl ? fmtUsd(Number(ev?.costsUsd || 0)) : "—"} · Net {hasPnl ? `${net >= 0 ? "+" : ""}${fmtUsd(net)}` : "—"}</div>
+            {(ev.sessionId != null || ev.slotId != null) && <div>Session {ev.sessionId || "—"} · Slot/Order {ev.slotId ?? "—"}</div>}
+            {ev.operationStatus && <div>Operation: {ev.operationStatus}</div>}
+            {ev.swapAccounting && <div>{ev.accountingSource === "SAVED_CHECK" ? "Saved swap check" : "Current swap check"} · {new Date(ev.swapAccounting.checkedAt * 1000).toLocaleString()} · Proceeds {ev.swapAccounting.proceeds} {ev.swapAccounting.currency} · Average cost {ev.swapAccounting.costBasis} · Difference {ev.swapAccounting.difference} {ev.swapAccounting.currency} before separate fees and gas</div>}
+            {estimate !== null && <div>Pre-exit estimate only · Gross {estimateValue(ev.estimatedGrossUsd)} · Exit costs {estimateValue(ev.estimatedExitCostsUsd)} · Net {estimateValue(estimate)}</div>}
+            {!diagnostic && <div>Budget {hasAmount ? fmtUsd(Number(ev?.budgetUsd || ev?.amountUsd)) : "—"} · Gross {gross !== null ? fmtUsd(gross) : "—"} · Costs {costs !== null ? fmtUsd(costs) : "—"} · Net {net !== null ? `${net >= 0 ? "+" : ""}${fmtUsd(net)}` : "—"}</div>}
             <div style={{ fontSize: 10, color: ev?.txHash ? "#a8e3ff" : "#ffd38a" }}>
-              {ev?.txHash ? (isConfirmed ? "Blockchain receipt confirmed" : ev?.receiptStatus === "FAILED" ? "Blockchain receipt FAILED / reverted" : "TX recorded · blockchain receipt not independently checked") : "Session status only · no blockchain tx recorded"}
+              {ev?.txHash ? (isConfirmed ? "Blockchain receipt confirmed" : ev?.receiptStatus === "FAILED" ? "Blockchain receipt FAILED / reverted" : "TX recorded · blockchain receipt not independently checked") : diagnostic ? "Execution diagnostic · no transaction hash recorded" : "Session status only · no blockchain tx recorded"}
             </div>
-            {ev?.gasUsedNative ? <div>On-chain gas: {ev.gasUsedNative} {ev.chain === "BNB" ? "BNB" : ev.chain === "POL" ? "POL" : "ETH"} (USD value unknown)</div> : null}
+            {ev?.gasUsedNative ? <div>On-chain gas: {ev.gasUsedNative} {ev.chain === "BNB" ? "BNB" : ev.chain === "POL" ? "POL" : ["ETH","BASE","ARB","ARBITRUM","OP","OPTIMISM"].includes(ev.chain) ? "ETH" : "native"} (USD value unknown)</div> : null}
             {Array.isArray(ev?.tradeExecutedRaw) && ev.tradeExecutedRaw.length ? <div>Verified trade raw units: {ev.tradeExecutedRaw.map((t) => `${t.amountInRaw} → ${t.amountOutRaw}`).join("; ")}</div> : null}
             {ev?.reason ? <div>Reason: {toUserFacingReason(ev.reason)}</div> : null}{ev?.txHash ? <div className="mono">Tx: {ev.txHash}</div> : null}
           </div>;
-        }) : <div className="muted tiny">No saved {engine.toLowerCase()} events yet.</div>}
+        }) : <div className="muted tiny">{rows.length ? `No ${filter} events in the loaded history.` : `No saved ${engine.toLowerCase()} events yet.`}</div>}
       </div>
     </details>
   );
@@ -16211,8 +16255,8 @@ useEffect(() => {
         priceUsd: Number(o?.fill_price || o?.filled_price || o?.price || 0),
         quantity: Number(o?.filled_qty || o?.quantity || o?.qty || 0),
         budgetUsd: Number(o?.amountUsd || o?.amount_usd || o?.reserved || o?.notional || 0),
-        grossUsd: Number(o?.grossUsd || o?.gross_profit_usd || 0), costsUsd: Number(o?.costsUsd || o?.fees_usd || o?.feeUsd || 0),
-        netUsd: Number(o?.netUsd || o?.profitUsd || o?.pnlUsd || o?.realized_pnl || 0),
+        grossUsd:historyNumber(o?.grossUsd, o?.gross_profit_usd), costsUsd:historyNumber(o?.costsUsd, o?.fees_usd, o?.feeUsd),
+        netUsd:historyNumber(o?.netUsd, o?.profitUsd, o?.pnlUsd, o?.realized_pnl),
         reason: o?.reason || o?.message || "", txHash: o?.txHash || o?.tx_hash || "",
       };
     });
@@ -16233,12 +16277,12 @@ useEffect(() => {
         if (!/^0x[0-9a-fA-F]{64}$/.test(String(slot?.txHash || slot?.tx_hash || meta?.txHash || meta?.tx_hash || ""))) return;
         events.push({
           eventKey:`TRADER:${s?.id || s?.session_id || si}:${slot?.id || slot?.slot_id || idx}:${status}`,
-          eventType:status,status,ts,
+          eventType:status,status,ts, sessionId:s?.id ?? s?.session_id ?? null, slotId:slot?.id ?? slot?.slot_id ?? idx,
           chain:slot?.chain || s?.chain || meta?.chain || '', asset:slot?.symbol || slot?.asset || s?.symbol || s?.asset || meta?.symbol || '',
           side:slot?.side || slot?.action || meta?.side || '', priceUsd:Number(slot?.exit_price_usd || slot?.entry_price_usd || slot?.paper_mark_price || meta?.paper_mark_price || 0),
           quantity:Number(slot?.quantity || slot?.qty || meta?.quantity || 0), budgetUsd:Number(slot?.amountUsd || slot?.reserved_capital_usd || s?.budgetUsd || s?.budget || 0),
-          grossUsd:Number(slot?.grossUsd || slot?.gross_profit_usd || meta?.grossUsd || 0), costsUsd:Number(slot?.costsUsd || slot?.fees_usd || meta?.costsUsd || 0),
-          netUsd:Number(slot?.netUsd || slot?.profitUsd || slot?.pnlUsd || meta?.netUsd || 0), reason:slot?.reason || meta?.reason || s?.reason || '', txHash:slot?.txHash || meta?.txHash || '',
+          grossUsd:historyNumber(slot?.grossUsd, slot?.gross_profit_usd, meta?.grossUsd), costsUsd:historyNumber(slot?.costsUsd, slot?.fees_usd, meta?.costsUsd),
+          netUsd:historyNumber(slot?.netUsd, slot?.profitUsd, slot?.pnlUsd, meta?.netUsd, slot?.net_usd, slot?.net_profit_usd, meta?.net_usd), reason:slot?.reason || meta?.reason || s?.reason || '', txHash:slot?.txHash || slot?.tx_hash || meta?.txHash || meta?.tx_hash || '',
         });
       });
     });
@@ -16259,18 +16303,18 @@ useEffect(() => {
         if (!/^0x[0-9a-fA-F]{64}$/.test(String(slot?.txHash || slot?.tx_hash || meta?.txHash || meta?.tx_hash || ""))) return;
         events.push({
           eventKey:`NKR:${s?.id || s?.session_id || si}:${slot?.id || slot?.slot_id || idx}:${status}`,
-          eventType:status,status,ts,
+          eventType:status,status,ts, sessionId:s?.id ?? s?.session_id ?? null, slotId:slot?.id ?? slot?.slot_id ?? idx,
           chain:slot?.chain || s?.chain || meta?.chain || '',
           asset:slot?.symbol || slot?.asset || s?.symbol || s?.asset || meta?.symbol || '',
           side:slot?.side || slot?.action || meta?.side || '',
           priceUsd:Number(slot?.exit_price_usd || slot?.entry_price_usd || slot?.paper_mark_price || meta?.paper_mark_price || 0),
           quantity:Number(slot?.quantity || slot?.qty || meta?.quantity || 0),
           budgetUsd:Number(slot?.amountUsd || slot?.reserved_capital_usd || s?.budgetUsd || s?.budget || 0),
-          grossUsd:Number(slot?.grossUsd || slot?.gross_profit_usd || meta?.grossUsd || 0),
-          costsUsd:Number(slot?.costsUsd || slot?.fees_usd || meta?.costsUsd || 0),
-          netUsd:Number(slot?.netUsd || slot?.profitUsd || slot?.pnlUsd || meta?.netUsd || 0),
+          grossUsd:historyNumber(slot?.grossUsd, slot?.gross_profit_usd, meta?.grossUsd),
+          costsUsd:historyNumber(slot?.costsUsd, slot?.fees_usd, meta?.costsUsd),
+          netUsd:historyNumber(slot?.netUsd, slot?.profitUsd, slot?.pnlUsd, meta?.netUsd, slot?.net_usd, slot?.net_profit_usd, meta?.net_usd),
           reason:slot?.reason || meta?.reason || s?.reason || '',
-          txHash:slot?.txHash || slot?.tx_hash || meta?.txHash || '',
+          txHash:slot?.txHash || slot?.tx_hash || meta?.txHash || meta?.tx_hash || '',
         });
       });
     });
@@ -32981,6 +33025,14 @@ const handlePanelActivate = useCallback((name) => (e) => {
 
 export default function App() {
   const { ready, authenticated, getAccessToken } = usePrivy();
+  useEffect(() => {
+    if (!ready || !authenticated) return;
+    const provider = () => getAccessToken();
+    sessionTokenProvider = provider;
+    return () => {
+      if (sessionTokenProvider === provider) sessionTokenProvider = null;
+    };
+  }, [ready, authenticated, getAccessToken]);
   const { wallets: systemWallets = [] } = useWallets();
   const { addSigners } = useSigners();
   const _privySignerSetupInFlight = useRef(false);
@@ -33249,7 +33301,7 @@ export default function App() {
       if (bearer) headers.Authorization = `Bearer ${bearer}`;
       if (footerWallet) headers["X-Wallet-Address"] = footerWallet;
       const qs = footerWallet ? `?wallet=${encodeURIComponent(footerWallet)}&wallet_address=${encodeURIComponent(footerWallet)}` : "";
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/signal-data-quality${qs}`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/signal-data-quality${qs}`, {
         cache: "no-store", credentials: "include", headers,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -33277,7 +33329,7 @@ export default function App() {
         if (footerWallet) headers["X-Wallet-Address"] = footerWallet;
         // Preserve existing global worker heartbeat/startup behavior without tying UI data to this wallet.
         try { await fetch(`${API_BASE}/api/nexus/engine-runtime/status${walletParam}`, { cache: "no-store", credentials: "include", headers }); } catch (_) {}
-        const res = await fetch(`${API_BASE}/api/nexus/system-info/global-overview${walletParam}`, { cache: "no-store", credentials: "include", headers });
+        const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/global-overview${walletParam}`, { cache: "no-store", credentials: "include", headers });
         if (!alive || !res.ok) return;
         const data = await res.json();
         if (!data || typeof data !== "object") return;
@@ -33315,7 +33367,7 @@ export default function App() {
         const headers = { Accept: "application/json" };
         if (bearer) headers.Authorization = `Bearer ${bearer}`;
         if (footerWallet) headers["X-Wallet-Address"] = footerWallet;
-        const res = await fetch(`${API_BASE}${path}`, { cache: "no-store", credentials: "include", headers, signal: controller.signal });
+        const res = await fetchVerifiedSystem(`${API_BASE}${path}`, { cache: "no-store", credentials: "include", headers, signal: controller.signal });
         return res.ok ? await res.json() : null;
       } catch {
         return null;
@@ -33439,7 +33491,7 @@ export default function App() {
       if (!(privyPolicyCatalog || []).length) {
         await _loadPrivyPolicyCatalog();
       }
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/privy-policy/preview`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/privy-policy/preview`, {
         method: "POST", cache: "no-store", credentials: "include", headers: _authHeaders(),
         body: JSON.stringify({ chainId: Number(privyPolicyChainId) }),
       });
@@ -33467,7 +33519,7 @@ export default function App() {
     setPrivyPolicyBusy("apply");
     setPrivyPolicyMsg("Applying signed Privy policy update from the backend...");
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/privy-policy/apply`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/privy-policy/apply`, {
         method: "POST", cache: "no-store", credentials: "include", headers: _authHeaders(),
         body: JSON.stringify({ chainId: Number(privyPolicyChainId), confirmationToken: privyPolicyPreview.confirmationToken }),
       });
@@ -33523,6 +33575,18 @@ export default function App() {
       throw new Error("No valid Privy session. Please sign in again.");
     }
     return privyToken;
+  };
+  const fetchVerifiedSystem = async (url, options = {}) => {
+    const target = new URL(url, window.location.href);
+    const api = new URL(API_BASE || "/", window.location.href);
+    if (target.origin !== api.origin || !target.pathname.startsWith(api.pathname.replace(/\/$/, "") + "/api/")) {
+      throw new Error("Invalid Nexus API destination");
+    }
+    const token = await _getCapitalAuditPrivyToken();
+    const headers = new Headers(options.headers);
+    headers.set("Authorization", "Bearer " + token);
+    headers.set("X-Wallet-Address", String(footerWallet).trim());
+    return fetch(target.href, { ...options, headers, redirect: "error" });
   };
 
   // BUILD599: No auto-scan. Only the owner can explicitly read their own
@@ -33812,7 +33876,7 @@ export default function App() {
       const timeoutId = window.setTimeout(() => controller.abort(), 20000);
       let res;
       try {
-        res = await fetch(`${API_BASE}/api/nexus/system-info/nkr-session-audit`, {
+        res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/nkr-session-audit`, {
           method: "GET",
           cache: "no-store",
           credentials: "include",
@@ -33868,7 +33932,7 @@ export default function App() {
       // Prefer BUILD365 endpoint (NKR + Trader, Grid excluded by policy).
       try {
         const q = new URLSearchParams({ wallet: footerWallet, wallet_address: footerWallet });
-        const res = await fetch(`${API_BASE}/api/nexus/system-info/onchain-sessions?${q.toString()}`, {
+        const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/onchain-sessions?${q.toString()}`, {
           cache: "no-store", credentials: "include", headers: _authHeaders(), signal: controller.signal,
         });
         const data = await res.json().catch(() => ({}));
@@ -33911,7 +33975,7 @@ export default function App() {
             wallet: footerWallet, wallet_address: footerWallet, engine: job.engine,
             chainId: String(job.chainId), vault: job.vault,
           });
-          const res = await fetch(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, {
+          const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, {
             cache: "no-store", credentials: "include", headers: _authHeaders(), signal: controller.signal,
           });
           const data = await res.json().catch(() => ({}));
@@ -33980,7 +34044,7 @@ export default function App() {
     const timeoutId = window.setTimeout(() => controller.abort(), 35000);
     try {
       const q = new URLSearchParams({ wallet: wa, wallet_address: wa });
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/onchain-sessions?${q.toString()}`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/onchain-sessions?${q.toString()}`, {
         cache: "no-store", credentials: "include", headers: _authHeaders(), signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));
@@ -34044,7 +34108,7 @@ export default function App() {
     setExactOrphanRecoveryBusyKey(busyKey);
     setOwnerAdminMsg(`Stopping and finalizing exact ${_coreVaultEngineLabel(normalizedEngine)} ${normalizedChain} session #${sid}...`);
     try {
-      const res = await fetch(`${API_BASE}/api/live/stop-orphan-session`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/live/stop-orphan-session`, {
         method: "POST", cache: "no-store", credentials: "include", headers: _authHeaders(),
         body: JSON.stringify({ engine: normalizedEngine, chain: normalizedChain, chainId: Number(chainId || 0), sessionId: sid }),
       });
@@ -34061,7 +34125,7 @@ export default function App() {
         const pollTraderFinalized = async (attempt = 0) => {
           try {
             const q = new URLSearchParams({ wallet: footerWallet, wallet_address: footerWallet, engine: "TRADER", chainId: String(Number(chainId || ({ ETH: 1, BNB: 56, POL: 137 }[normalizedChain] || 0))) });
-            const rr = await fetch(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
+            const rr = await fetchVerifiedSystem(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
             const rd = await rr.json().catch(() => ({}));
             const row = (Array.isArray(rd?.sessions) ? rd.sessions : []).find((x) => Number(x?.sessionId || 0) === sid);
             if (rr.ok && (String(row?.statusLabel || "").toUpperCase() === "FINALIZED" || Number(row?.statusId || 0) === 4)) {
@@ -34108,7 +34172,7 @@ export default function App() {
     setOwnerAdminBusy(`Stale ${normalizedEngine} recovery ${sessionId}`);
     setOwnerAdminMsg(`Starting ${engineLabel} recovery for CoreVault session #${sessionId}...`);
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/live-reservation/recover`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/live-reservation/recover`, {
         method: "POST", cache: "no-store", credentials: "include", headers: _authHeaders(),
         body: JSON.stringify({ engine: normalizedEngine, chainId: Number(chainId), vault, chain, execute: true, sessionId: Number(sessionId) }),
       });
@@ -34121,7 +34185,7 @@ export default function App() {
       while (Date.now() < deadline) {
         await new Promise((resolve) => window.setTimeout(resolve, 2000));
         const q = new URLSearchParams({ wallet: footerWallet, wallet_address: footerWallet, jobId, engine: normalizedEngine });
-        const poll = await fetch(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
+        const poll = await fetchVerifiedSystem(`${API_BASE}/api/nexus/live-reservation/recover?${q.toString()}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
         const pd = await poll.json().catch(() => ({}));
         if (!poll.ok || !pd?.job) throw new Error(pd?.error || `Recovery status failed (${poll.status})`);
         const job = pd.job;
@@ -34145,7 +34209,7 @@ export default function App() {
     if (!canOpenSystemInfo) return;
     const walletParam = footerWallet ? `?wallet=${encodeURIComponent(footerWallet)}&wallet_address=${encodeURIComponent(footerWallet)}` : "";
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/system-info-owner-panel${walletParam}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info-owner-panel${walletParam}`, { cache: "no-store", credentials: "include", headers: _authHeaders() });
       const data = await res.json().catch(() => null);
       if (res.ok && data) setSystemInfoStatus(stripGateObjects(data));
     } catch {}
@@ -34154,7 +34218,7 @@ export default function App() {
   const _scanEvmRegistry = async () => {
     setEvmRegistryBusy("scan"); setEvmRegistryMsg("");
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/evm-token-registry/scan`, { method: "POST", credentials: "include", headers: _authHeaders(), body: "{}" });
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/evm-token-registry/scan`, { method: "POST", credentials: "include", headers: _authHeaders(), body: "{}" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       setEvmRegistryMsg(`Scan complete: ${data?.registry?.counts?.total ?? 0} EVM token contracts tracked.`);
@@ -34167,7 +34231,7 @@ export default function App() {
     const key = `${decision}-${token?.chain_id}-${token?.token_address}`;
     setEvmRegistryBusy(key); setEvmRegistryMsg("");
     try {
-      const res = await fetch(`${API_BASE}/api/nexus/evm-token-registry/decision`, { method: "POST", credentials: "include", headers: _authHeaders(), body: JSON.stringify({ chainId: token?.chain_id, tokenAddress: token?.token_address, decision }) });
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/evm-token-registry/decision`, { method: "POST", credentials: "include", headers: _authHeaders(), body: JSON.stringify({ chainId: token?.chain_id, tokenAddress: token?.token_address, decision }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       setEvmRegistryMsg(decision === "APPROVE" ? `${token?.symbol || "Token"} approved centrally. On-chain CoreVault configuration is still required before live use.` : `${token?.symbol || "Token"}: ${decision.toLowerCase()} saved.`);
@@ -34197,7 +34261,7 @@ export default function App() {
   const _startLiveExecutorTest = async () => {
     setLiveSetupBusy("live-test"); setLiveSetupMsg("");
     try {
-      const response = await fetch(`${API_BASE}/api/nexus/privy-trading/test/start`, { method: "POST", credentials: "include", headers: _authHeaders(), body: "{}" });
+      const response = await fetchVerifiedSystem(`${API_BASE}/api/nexus/privy-trading/test/start`, { method: "POST", credentials: "include", headers: _authHeaders(), body: "{}" });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error((result?.blockers || []).join(", ") || result?.error || `HTTP ${response.status}`);
       setLiveSetupMsg(`Delegated 1 USDC Trader test queued: ${result.jobId}`); setTimeout(() => window.location.reload(), 5000);
@@ -34309,7 +34373,7 @@ export default function App() {
   };
 
   const _prepareOwnerAdminAction = async (payload) => {
-    const response = await fetch(`${API_BASE}/api/nexus/core-vault/admin/prepare-action`, {
+    const response = await fetchVerifiedSystem(`${API_BASE}/api/nexus/core-vault/admin/prepare-action`, {
       method: "POST", credentials: "include", headers: _authHeaders(), body: JSON.stringify(payload),
     });
     const result = await response.json().catch(() => ({}));
@@ -34488,7 +34552,7 @@ export default function App() {
         view,
       });
       const verifiedToken = await _getCapitalAuditPrivyToken();
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/strategist-diagnostics?${qs.toString()}`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/strategist-diagnostics?${qs.toString()}`, {
         method: "GET", cache: "no-store", credentials: "include", headers: _authHeaders(verifiedToken),
       });
       const data = await res.json();
@@ -34521,7 +34585,7 @@ export default function App() {
       if (ownerWallet) params.set("wallet", ownerWallet);
       if (chainId > 0) params.set("chain_id", String(chainId));
       if (sessionId !== "" && sessionId != null) params.set("session_id", String(sessionId));
-      const res = await fetch(`${API_BASE}/api/nexus/system-info/evm-diagnostics?${params.toString()}`, {
+      const res = await fetchVerifiedSystem(`${API_BASE}/api/nexus/system-info/evm-diagnostics?${params.toString()}`, {
         cache: "no-store",
         credentials: "include",
         headers: _authHeaders(),
